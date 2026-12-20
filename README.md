@@ -87,7 +87,8 @@ npm install
 node scripts/deploy-testnet.mjs   # throwaway testnet identities via stellar keys
 ```
 
-UI: `docs/index.html` (GitHub Pages). Default view is **read-only
+UI: `docs/index.html` — serve the `docs/` folder with any static host
+(or enable GitHub Pages on `main`/`docs`), or open the file locally. Default view is **read-only
 on-chain proof** — live policy version/caps/spent/escrow balance and
 the intent #0 policy diff pulled from Soroban testnet RPC, no wallet
 needed, phone-friendly. Wallet signing (Varial/Freighter) is a
