@@ -143,7 +143,16 @@ async function readCall(fn,args=[]){
   }
 })();
 // --- LIVE wallet signing (desktop extension) ---
-let pub=null, freighter=null;
+let pub=null, freighter=null, connecting=false, signing=false, walletTestnet=false;
+function clearGhostOverlays(){
+  // Mises/extension can leave a dim backdrop after a second access popup.
+  // Remove only empty fixed full-screen layers not owned by this page.
+  document.querySelectorAll('body > div, body > iframe').forEach(el=>{
+    const st=getComputedStyle(el), r=el.getBoundingClientRect();
+    if(st.position==='fixed'&&r.width>=innerWidth*.9&&r.height>=innerHeight*.9&&!el.textContent.trim()) el.remove();
+  });
+  document.body.style.removeProperty('overflow');document.documentElement.style.removeProperty('overflow');
+}
 const KNOWN_ROLES={owner:'GCE7PRSYMYAOKYJPO7GTQZQ3S6UZPI4XXZBM6FQX23NOJMLKP5IMNS3P',agent:'GCE7PRSYMYAOKYJPO7GTQZQ3S6UZPI4XXZBM6FQX23NOJMLKP5IMNS3P'};
 function normalizeWalletApi(mod){
   // CDN CJS interop (esm.sh/jsDelivr, Mises): functions may sit on
@@ -172,6 +181,8 @@ async function loadWalletApi(){
   throw last||new Error('Wallet SDK failed to load');
 }
 $('connect').onclick=async()=>{
+  if(pub||connecting){clearGhostOverlays();return} // idempotent: never open a second access popup
+  connecting=true;$('connect').disabled=true;$('connect').textContent='Connecting…';
   try{
     $('wlog').textContent='Loading wallet SDK…';
     freighter=await loadWalletApi();
@@ -207,8 +218,12 @@ $('connect').onclick=async()=>{
     const isDefault=$('cid').value.trim()===WALLET_CONTRACT;
     const role=isDefault?(pub===KNOWN_ROLES.owner&&pub===KNOWN_ROLES.agent?'matches OWNER + AGENT of the fresh wallet-proof contract — approve and execute both signable':pub===KNOWN_ROLES.owner?'matches OWNER':pub===KNOWN_ROLES.agent?'matches AGENT':'matches NEITHER owner nor agent of the fresh wallet-proof contract — approve/execute will fail require_auth'):'custom contract, role unknown';
     $('wlog').innerHTML='Connected <code>'+pub+'</code> · network: '+((net&&(net.network||net.networkPassphrase))||'unknown')+(isTestnet?' ✓ TESTNET':' — <b>NOT testnet: switch extension network to Testnet, signing disabled</b>')+'<br>Role: '+role;
+    walletTestnet=!!isTestnet;
     $('wapprove').disabled=!isTestnet; $('wexecute').disabled=!isTestnet;
-  }catch(e){$('wlog').textContent='Connect failed: '+errMsg(e)+' — desktop Varial/Freighter, unlocked, testnet.'}
+    $('connect').disabled=true;$('connect').textContent='Connected ✓';clearGhostOverlays();
+  }catch(e){pub=null;walletTestnet=false;$('connect').disabled=false;$('connect').textContent='Connect wallet';clearGhostOverlays();
+    $('wlog').textContent='Connect failed: '+errMsg(e)+' — Varial/Freighter, unlocked, testnet.'}
+  finally{connecting=false;if(pub){$('connect').disabled=true;$('connect').textContent='Connected ✓'}}
 };
 async function invoke(fn){
   const s=await loadSdk();
@@ -231,8 +246,14 @@ async function invoke(fn){
     if(got.status==='FAILED') throw new Error(fn+' tx FAILED on-chain: '+sent.hash);}
   $('wlog').innerHTML=fn+' sent, still pending after 30s: <a href="https://stellar.expert/explorer/testnet/tx/'+sent.hash+'">'+sent.hash+'</a>';
 }
-$('wapprove').onclick=async()=>{try{await invoke('approve')}catch(e){$('wlog').textContent='Approve failed: '+e.message}};
-$('wexecute').onclick=async()=>{try{await invoke('execute')}catch(e){$('wlog').textContent='Execute failed: '+e.message}};
+async function signOnce(fn,label){
+  if(signing||!pub||!walletTestnet)return;
+  signing=true;$('wapprove').disabled=true;$('wexecute').disabled=true;clearGhostOverlays();
+  try{await invoke(fn)}catch(e){$('wlog').textContent=label+' failed: '+e.message}
+  finally{signing=false;clearGhostOverlays();$('wapprove').disabled=!walletTestnet;$('wexecute').disabled=!walletTestnet}
+}
+$('wapprove').onclick=()=>signOnce('approve','Approve');
+$('wexecute').onclick=()=>signOnce('execute','Execute');
 // --- SIMULATED (badged, no chain) ---
 let s='none',cap=1,version=2,approvedVersion=0,approvedCap=0;
 function simDiffHtml(){
