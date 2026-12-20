@@ -28,7 +28,11 @@ re-checked at execution. Replay rejected. Owner can `revoke`,
 `set_paused`, `set_caps`, `set_recipient`, `set_expiry` anytime;
 `approve` itself re-checks current policy (plain error codes), and
 owner-only `withdraw(amount)` / `sweep()` recover escrow even while
-paused or after expiry, so funds can never lock forever. Every
+paused or after expiry — preventing lockup from stale/unexecuted
+intents while the owner key is accessible (single owner: a lost
+owner key still locks escrow; no multisig/dead-man switch yet).
+Trade-off: owner can withdraw escrow backing an Approved intent,
+so “approved = guaranteed paid” depends on the owner. Every
 state-changing entry point extends instance + touched persistent
 storage TTL (`extend_ttl`, threshold 50k / extend-to 250k ledgers). every real policy
 change bumps `policy_version` (no-op writes do not) and emits a
@@ -39,8 +43,8 @@ change bumps `policy_version` (no-op writes do not) and emits a
 | Contract | ID | Role |
 |---|---|---|
 | **Wallet contract** (demo popup; one wallet = owner + agent) | [`CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV`](https://stellar.expert/explorer/testnet/contract/CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV) | approve SUCCESS [092f140e…](https://stellar.expert/explorer/testnet/tx/092f140ef6b78d434b1bd9afd752816080345eaa567978be93006bfaef72ba7a), execute SUCCESS [fd8abfff…](https://stellar.expert/explorer/testnet/tx/fd8abfffce7a430d03c6fa18d14d5750ded3204d1d9a84d481219912ccff9a6f) |
-| **Proof contract** (hardened post-audit; owner/agent roles separate; TOCTOU + recovery sequence) | [`CCLPUEJJLXTDZ4T6INMG5Z262QHRHUSB4UCGAV6I2SGPOPQGRICQIDAT`](https://stellar.expert/explorer/testnet/contract/CCLPUEJJLXTDZ4T6INMG5Z262QHRHUSB4UCGAV6I2SGPOPQGRICQIDAT) | execute(0) Successful [076ea36b…](https://stellar.expert/explorer/testnet/tx/076ea36bfe208c0d1c11eea1db874152e37c82406ef51e35f574676165dd57f3), drift rejects #13/#14/#15, approve-under-violated-policy #7, owner withdraw [299f8b0e…](https://stellar.expert/explorer/testnet/tx/299f8b0e35ee8fee7ee97605c3ce81b5526d02eb49681e81ed98a389c9b64d45) |
-| Previous proof contract (pre-hardening recording in demo video) | [`CB75GIKZHGS2NPLV5EUE57CIKGYY77FQXCWFDHES3JHEMJKO7SAQKWIW`](https://stellar.expert/explorer/testnet/contract/CB75GIKZHGS2NPLV5EUE57CIKGYY77FQXCWFDHES3JHEMJKO7SAQKWIW) | execute(0) Successful [cbe8c07b…](https://stellar.expert/explorer/testnet/tx/076ea36bfe208c0d1c11eea1db874152e37c82406ef51e35f574676165dd57f3) |
+| **Proof contract** (hardened post-audit; owner/agent roles separate; TOCTOU + recovery sequence) | [`CCLPUEJJLXTDZ4T6INMG5Z262QHRHUSB4UCGAV6I2SGPOPQGRICQIDAT`](https://stellar.expert/explorer/testnet/contract/CCLPUEJJLXTDZ4T6INMG5Z262QHRHUSB4UCGAV6I2SGPOPQGRICQIDAT) | execute(0) Successful [076ea36b…](https://stellar.expert/explorer/testnet/tx/076ea36bfe208c0d1c11eea1db874152e37c82406ef51e35f574676165dd57f3), drift rejects #13/#14/#15/#16, approve-under-violated-policy #7, owner withdraw [299f8b0e…](https://stellar.expert/explorer/testnet/tx/299f8b0e35ee8fee7ee97605c3ce81b5526d02eb49681e81ed98a389c9b64d45) |
+| Previous proof contract (pre-hardening recording in demo video) | [`CB75GIKZHGS2NPLV5EUE57CIKGYY77FQXCWFDHES3JHEMJKO7SAQKWIW`](https://stellar.expert/explorer/testnet/contract/CB75GIKZHGS2NPLV5EUE57CIKGYY77FQXCWFDHES3JHEMJKO7SAQKWIW) | execute(0) Successful [cbe8c07b…](https://stellar.expert/explorer/testnet/tx/cbe8c07b16d6d7c76360770d60c9ed608e1dd12aaf39ec63889d62f5a5dd59b9) |
 
 ## Testnet proof (20 Dec 2026)
 
@@ -59,6 +63,7 @@ Contract: [`CCLPUEJJLXTDZ4T6INMG5Z262QHRHUSB4UCGAV6I2SGPOPQGRICQIDAT`](https://s
 | Second intent: allowlist revoked after approval | execute rejected **#14 PolicyDriftedAllowlistRemoved** |
 | Allowlist restored, execute 0.5 XLM | [tx 926585e0…](https://stellar.expert/explorer/testnet/tx/926585e0fa34106848a0cd58addecd5bbfaf3ae04fa1759ff30a2375f8a2d8a8) |
 | Approve intent while cap already lowered below amount | rejected **#7 PerTxCapExceeded** (approve re-checks policy) |
+| Daily cap lowered 2.5 → 1.0 XLM after approval (intent #2; spent 1.5 + approved 1.0) | execute rejected **#16 PolicyDriftedDailyCapExceeded** ([lower tx c47dc20d…](https://stellar.expert/explorer/testnet/tx/c47dc20d31186e18f8be4004557d264e448916abac3bb691bd9a72df69822c6b); daily cap restored, intent left Approved) |
 | Owner withdraw 1 XLM (recovery path) | [tx 299f8b0e…](https://stellar.expert/explorer/testnet/tx/299f8b0e35ee8fee7ee97605c3ce81b5526d02eb49681e81ed98a389c9b64d45), escrow 97.5 XLM after |
 
 Rejections are proven by RPC simulation against the live contract —
@@ -90,7 +95,11 @@ execute SUCCESS
 Evidence: [`evidence-wallet-proof.json`](evidence-wallet-proof.json),
 reproduce with `node scripts/deploy-wallet-proof.mjs <G... address>`.
 
-Typed drift errors: `#13 PolicyDriftedCapExceeded`,
+Approve re-checks current policy in full — paused `#3`, expired
+`#4`, allowlist `#5`, per-tx cap `#7` (proven above), daily cap
+`#8` — with plain codes, since no approval snapshot exists yet.
+
+Typed drift errors (all four proven on-chain above): `#13 PolicyDriftedCapExceeded`,
 `#14 PolicyDriftedAllowlistRemoved`, `#15 PolicyDriftedPaused`,
 `#16 PolicyDriftedDailyCapExceeded`. Non-drift failures keep their
 plain codes (`#3 Paused`, `#7 PerTxCapExceeded`, …), so a UI can tell

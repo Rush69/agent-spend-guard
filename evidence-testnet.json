@@ -101,15 +101,51 @@
     "policyDriftedCapExceeded": "rejected #13 PolicyDriftedCapExceeded",
     "policyDriftedPaused": "rejected #15 PolicyDriftedPaused",
     "policyDriftedAllowlistRemoved": "rejected #14 PolicyDriftedAllowlistRemoved",
-    "replay": "rejected #12 AlreadyExecuted"
+    "replay": "rejected #12 AlreadyExecuted",
+    "policyDriftedDailyCapExceeded": "rejected #16 PolicyDriftedDailyCapExceeded"
   },
   "rejectedSimulationErrors": {
     "executeBeforeApprove": "HostError: Error(Contract, #11)",
     "policyDriftedCapExceeded": "HostError: Error(Contract, #13)",
     "policyDriftedPaused": "HostError: Error(Contract, #15)",
     "policyDriftedAllowlistRemoved": "HostError: Error(Contract, #14)",
-    "replay": "HostError: Error(Contract, #12)"
+    "replay": "HostError: Error(Contract, #12)",
+    "policyDriftedDailyCapExceeded": "HostError: Error(Contract, #16)"
   },
   "wasmHash": "7c9d93231c84d33303192909cfc43e56fc9d17e17735b1b8d26ceaea0ed613e6",
-  "recordedAt": "2026-12-20T14:05:32.403Z"
+  "recordedAt": "2026-12-20T14:05:32.403Z",
+  "dailyDrift": {
+    "intentId": "2",
+    "amountStroops": "10000000",
+    "note": "spent_today 1.5 XLM + approved 1.0 XLM = daily cap 2.5 exact at approve; owner then lowered daily cap to 1.0 XLM; execute simulation rejected #16; daily cap restored, intent left Approved (not executed)",
+    "approveTx": "bcd9ed875e8192b23d055079977195f2011d42b2b8dfce446b2c89e61e5b755b",
+    "lowerDailyCapTx": "c47dc20d31186e18f8be4004557d264e448916abac3bb691bd9a72df69822c6b",
+    "restoreDailyCapTx": "61e053016f501a1c26741cc4e75acfdf2761e14fd2c0e1f8021f7b2ea1827f42",
+    "policyBefore": {
+      "daily_cap": "25000000",
+      "expiry_ledger": 6850357,
+      "paused": false,
+      "per_tx_cap": "10000000",
+      "spent_today": "15000000",
+      "version": 10
+    },
+    "policyDrifted": {
+      "daily_cap": "10000000",
+      "expiry_ledger": 6850357,
+      "paused": false,
+      "per_tx_cap": "10000000",
+      "spent_today": "15000000",
+      "version": 11
+    },
+    "policyAfter": {
+      "daily_cap": "25000000",
+      "expiry_ledger": 6850357,
+      "paused": false,
+      "per_tx_cap": "10000000",
+      "spent_today": "15000000",
+      "version": 12
+    },
+    "executeSimulation": "rejected #16 PolicyDriftedDailyCapExceeded",
+    "executeSimulationError": "HostError: Error(Contract, #16)"
+  }
 }
