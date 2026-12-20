@@ -1,6 +1,6 @@
 {
   "network": "testnet",
-  "purpose": "wallet-popup proof: owner=agent=recipient=user wallet, intent #0 Draft ready to approve/execute",
+  "purpose": "wallet-popup proof COMPLETED: owner=agent=recipient=user wallet, approve+execute SUCCESS recorded",
   "contractId": "CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV",
   "explorer": "https://stellar.expert/explorer/testnet/contract/CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV",
   "wallet": "GCE7PRSYMYAOKYJPO7GTQZQ3S6UZPI4XXZBM6FQX23NOJMLKP5IMNS3P",
@@ -72,5 +72,10 @@
   "approveSimulationOk": true,
   "executeBeforeApprove": "HostError: Error(Contract, #11)",
   "wasmHash": "d33703ff7bd6f8d074310e4d5f0059b9e060f4805c3ef4b4fe6abaeb19c83aae",
-  "recordedAt": "2026-12-20T13:19:22.872Z"
+  "recordedAt": "2026-12-20T13:19:22.872Z",
+  "approveTx": "092f140ef6b78d434b1bd9afd752816080345eaa567978be93006bfaef72ba7a",
+  "executeTx": "fd8abfffce7a430d03c6fa18d14d5750ded3204d1d9a84d481219912ccff9a6f",
+  "approveExplorer": "https://stellar.expert/explorer/testnet/tx/092f140ef6b78d434b1bd9afd752816080345eaa567978be93006bfaef72ba7a",
+  "executeExplorer": "https://stellar.expert/explorer/testnet/tx/fd8abfffce7a430d03c6fa18d14d5750ded3204d1d9a84d481219912ccff9a6f",
+  "walletPopupProof": "shown in demo video v4, recorded by wallet owner 2026-12-20"
 }

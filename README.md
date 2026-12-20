@@ -63,16 +63,17 @@ contract was deployed for a real wallet popup:
 — owner = agent = recipient =
 `GCE7PRSYMYAOKYJPO7GTQZQ3S6UZPI4XXZBM6FQX23NOJMLKP5IMNS3P` (the builder's testnet wallet),
 escrow funded **10 XLM**, policy **v2** (per-tx cap 1 XLM, daily
-2.5 XLM), intent **#0 Draft 0.5 XLM NOT PAID** ready to approve and
-execute from the live UI's wallet card. Deployment is atomic via the
+2.5 XLM), intent **#0 0.5 XLM** approved and executed from the live UI's wallet card. Deployment is atomic via the
 Soroban constructor (owner/agent/policy/allowlist + seeded Draft
 intent in the create-contract tx, signed by a throwaway deployer —
-no user secret needed); approve simulation as the wallet succeeds
-and execute-before-approve rejects `#11`. Evidence:
-[`evidence-wallet-proof.json`](evidence-wallet-proof.json), reproduce
-with `node scripts/deploy-wallet-proof.mjs <G... address>`. Wallet
-popup proof itself is recorded by the wallet owner; not claimed
-until that recording exists.
+no user secret needed); execute-before-approve rejected `#11` before approval. **Wallet
+popup proof completed 20 Dec 2026**, recorded by the wallet owner:
+approve SUCCESS
+[`092f140e…`](https://stellar.expert/explorer/testnet/tx/092f140ef6b78d434b1bd9afd752816080345eaa567978be93006bfaef72ba7a),
+execute SUCCESS
+[`fd8abfff…`](https://stellar.expert/explorer/testnet/tx/fd8abfffce7a430d03c6fa18d14d5750ded3204d1d9a84d481219912ccff9a6f).
+Evidence: [`evidence-wallet-proof.json`](evidence-wallet-proof.json),
+reproduce with `node scripts/deploy-wallet-proof.mjs <G... address>`.
 
 Typed drift errors: `#13 PolicyDriftedCapExceeded`,
 `#14 PolicyDriftedAllowlistRemoved`, `#15 PolicyDriftedPaused`,
@@ -136,7 +137,7 @@ policy-version logic locally.
 - Human approval per intent by design (anti-injection): this is a
   two-step approval escrow, not an autonomous spending firewall.
 - Daily window is UTC-day based on ledger timestamp.
-- Wallet signing needs a desktop browser extension; phones get the
+- Wallet signing needs the Varial/Freighter extension; phones get the
   read-only proof + simulated preview.
 - Drift-blocked events do not persist on a failed tx (Soroban rolls
   back); the typed error code plus approval/current snapshots are
