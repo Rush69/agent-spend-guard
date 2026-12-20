@@ -1,5 +1,5 @@
 #![no_std]
-//! AgentSpendGuard — exact-approval payment guardrail for AI agents on Stellar.
+//! IntentLock — Policy-Recheck Escrow (AgentSpendGuard) — exact-approval payment guardrail for AI agents on Stellar.
 //!
 //! Flow (mirrors a human-approved agent workflow):
 //!   1. Owner funds this contract (escrow) and sets policy:
@@ -107,6 +107,19 @@ impl SpendGuard {
         env.storage()
             .persistent()
             .set(&DataKey::Allowed(recipient), &allowed);
+        Ok(())
+    }
+
+    /// Owner updates caps. Approved intents are re-checked against the
+    /// new caps at execute time (TOCTOU defense).
+    pub fn set_caps(env: Env, per_tx_cap: i128, daily_cap: i128) -> Result<(), Error> {
+        Self::owner(&env)?.require_auth();
+        if per_tx_cap <= 0 || daily_cap < per_tx_cap {
+            return Err(Error::AmountInvalid);
+        }
+        let s = env.storage().instance();
+        s.set(&DataKey::PerTxCap, &per_tx_cap);
+        s.set(&DataKey::DailyCap, &daily_cap);
         Ok(())
     }
 
@@ -341,5 +354,81 @@ mod test {
             client.try_propose(&recipient, &1_000_000, &hash),
             Err(Ok(Error::Paused))
         );
+    }
+
+    #[test]
+    fn toctou_cap_lowered_after_approve_blocks_execute() {
+        let (env, client, _o, _a, recipient, _t) = setup();
+        let hash = BytesN::from_array(&env, &[2u8; 32]);
+        let id = client.propose(&recipient, &10_000_000, &hash); // exactly 1 XLM cap
+        client.approve(&id);
+        client.set_caps(&4_000_000, &25_000_000); // owner lowers cap to 0.4
+        assert_eq!(client.try_execute(&id), Err(Ok(Error::PerTxCapExceeded)));
+        client.set_caps(&10_000_000, &25_000_000);
+        client.execute(&id); // succeeds once policy restored
+    }
+
+    #[test]
+    fn toctou_pause_and_allowlist_removal_after_approve_block_execute() {
+        let (env, client, _o, _a, recipient, _t) = setup();
+        let hash = BytesN::from_array(&env, &[3u8; 32]);
+        let id = client.propose(&recipient, &5_000_000, &hash);
+        client.approve(&id);
+        client.set_paused(&true);
+        assert_eq!(client.try_execute(&id), Err(Ok(Error::Paused)));
+        client.set_paused(&false);
+        client.set_recipient(&recipient, &false);
+        assert_eq!(client.try_execute(&id), Err(Ok(Error::RecipientNotAllowed)));
+        client.set_recipient(&recipient, &true);
+        client.execute(&id);
+    }
+
+    #[test]
+    fn boundary_amounts_and_daily_cap() {
+        let (env, client, _o, _a, recipient, _t) = setup();
+        let hash = BytesN::from_array(&env, &[4u8; 32]);
+        assert_eq!(client.try_propose(&recipient, &0, &hash), Err(Ok(Error::AmountInvalid)));
+        assert_eq!(client.try_propose(&recipient, &-1, &hash), Err(Ok(Error::AmountInvalid)));
+        // cap + 1 stroop
+        assert_eq!(client.try_propose(&recipient, &10_000_001, &hash), Err(Ok(Error::PerTxCapExceeded)));
+        // exact cap twice = 2.0 of 2.5 daily, third exact cap exceeds daily
+        for _ in 0..2 {
+            let id = client.propose(&recipient, &10_000_000, &hash);
+            client.approve(&id);
+            client.execute(&id);
+        }
+        assert_eq!(client.spent_today(), 20_000_000);
+        assert_eq!(client.try_propose(&recipient, &10_000_000, &hash), Err(Ok(Error::DailyCapExceeded)));
+        // remaining 0.5 exactly fits
+        let id = client.propose(&recipient, &5_000_000, &hash);
+        client.approve(&id);
+        client.execute(&id);
+        assert_eq!(client.spent_today(), 25_000_000);
+    }
+
+    #[test]
+    fn expiry_revoked_unknown_and_double_approve() {
+        let (env, client, _o, _a, recipient, _t) = setup();
+        let hash = BytesN::from_array(&env, &[5u8; 32]);
+        assert_eq!(client.try_execute(&999), Err(Ok(Error::IntentNotFound)));
+        let id = client.propose(&recipient, &5_000_000, &hash);
+        client.approve(&id);
+        assert_eq!(client.try_approve(&id), Err(Ok(Error::IntentNotDraft)));
+        client.revoke(&id);
+        assert_eq!(client.try_execute(&id), Err(Ok(Error::IntentNotApproved)));
+        let id2 = client.propose(&recipient, &5_000_000, &hash);
+        client.approve(&id2);
+        env.ledger().set_sequence_number(1_000_001); // past expiry
+        assert_eq!(client.try_execute(&id2), Err(Ok(Error::Expired)));
+    }
+
+    #[test]
+    fn unauthorized_caller_rejected() {
+        let (env, client, _o, _a, recipient, _t) = setup();
+        let hash = BytesN::from_array(&env, &[6u8; 32]);
+        env.set_auths(&[]); // no signatures at all
+        assert!(client.try_propose(&recipient, &1_000_000, &hash).is_err());
+        assert!(client.try_set_paused(&true).is_err());
+        assert!(client.try_approve(&0).is_err());
     }
 }

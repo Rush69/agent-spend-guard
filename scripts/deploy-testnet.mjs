@@ -107,32 +107,41 @@ await submit(owner, call(NATIVE_SAC, "transfer", [
   addr(owner.publicKey()), addr(contractId), i128(1_000_000_000),
 ]), "fund-escrow-100xlm");
 
-// 5. Agent proposes 0.5 XLM draft (NOT PAID)
+// 5. Agent proposes 1 XLM draft (exactly per-tx cap, NOT PAID)
 const memoHash = crypto.createHash("sha256").update("invoice-001 demo").digest();
 const prop = await submit(agent, call(contractId, "propose", [
-  addr(recipient.publicKey()), i128(5_000_000),
+  addr(recipient.publicKey()), i128(10_000_000),
   StellarSdk.nativeToScVal(memoHash, { type: "bytes" }),
-]), "agent-propose-draft");
+]), "agent-propose-draft-1xlm");
 const intentId = StellarSdk.scValToNative(prop.returnValue);
 console.log("intentId", intentId.toString());
+const u64 = (n) => StellarSdk.nativeToScVal(n, { type: "u64" });
 
-// 6. Execute before approval must be rejected
-await simulateOnly(agent, call(contractId, "execute", [
-  StellarSdk.nativeToScVal(intentId, { type: "u64" }),
-]), "execute-before-approve (expect reject)");
+// 6. Execute before approval must be rejected (#11)
+const rejBefore = await simulateOnly(agent, call(contractId, "execute", [u64(intentId)]),
+  "execute-before-approve (expect reject #11)");
 
-// 7. Owner exact-approves, agent executes once
-await submit(owner, call(contractId, "approve", [
-  StellarSdk.nativeToScVal(intentId, { type: "u64" }),
-]), "owner-exact-approve");
-const exec = await submit(agent, call(contractId, "execute", [
-  StellarSdk.nativeToScVal(intentId, { type: "u64" }),
-]), "agent-execute-once");
+// 7. Owner exact-approves
+const approveTx = await submit(owner, call(contractId, "approve", [u64(intentId)]), "owner-exact-approve");
 
-// 8. Replay must be rejected
-await simulateOnly(agent, call(contractId, "execute", [
-  StellarSdk.nativeToScVal(intentId, { type: "u64" }),
-]), "replay-execute (expect reject)");
+// 8. TOCTOU killer: owner lowers per-tx cap to 0.4 XLM AFTER approval.
+//    Execute of the approved 1 XLM intent must now be rejected (#7).
+const capTx = await submit(owner, call(contractId, "set_caps", [i128(4_000_000), i128(25_000_000)]),
+  "owner-lowers-cap-after-approve");
+const rejToctou = await simulateOnly(agent, call(contractId, "execute", [u64(intentId)]),
+  "TOCTOU execute after cap lowered (expect reject #7)");
+
+// 9. Restore cap, then pause AFTER approval: execute rejected (#3)
+await submit(owner, call(contractId, "set_caps", [i128(10_000_000), i128(25_000_000)]), "owner-restores-cap");
+await submit(owner, call(contractId, "set_paused", [StellarSdk.nativeToScVal(true, { type: "bool" })]), "owner-pauses");
+const rejPause = await simulateOnly(agent, call(contractId, "execute", [u64(intentId)]),
+  "execute while paused (expect reject #3)");
+await submit(owner, call(contractId, "set_paused", [StellarSdk.nativeToScVal(false, { type: "bool" })]), "owner-unpauses");
+
+// 10. Agent executes once, replay rejected (#12)
+const exec = await submit(agent, call(contractId, "execute", [u64(intentId)]), "agent-execute-once");
+const rejReplay = await simulateOnly(agent, call(contractId, "execute", [u64(intentId)]),
+  "replay-execute (expect reject #12)");
 
 console.log(JSON.stringify({
   network: "testnet",
@@ -147,5 +156,12 @@ fs.writeFileSync("evidence-testnet.json", JSON.stringify({
   network: "testnet", contractId, owner: owner.publicKey(),
   agent: agent.publicKey(), recipient: recipient.publicKey(),
   intentId: intentId.toString(), executeTx: exec.hash,
+  approveTx: approveTx.hash, capLowerTx: capTx.hash,
+  rejectedSimulations: {
+    executeBeforeApprove: rejBefore === false ? "rejected #11 IntentNotApproved" : "UNEXPECTED OK",
+    toctouCapLoweredAfterApprove: rejToctou === false ? "rejected #7 PerTxCapExceeded" : "UNEXPECTED OK",
+    executeWhilePaused: rejPause === false ? "rejected #3 Paused" : "UNEXPECTED OK",
+    replay: rejReplay === false ? "rejected #12 AlreadyExecuted" : "UNEXPECTED OK",
+  },
   wasmHash: wasmHash.toString("hex"),
 }, null, 2));

@@ -1,66 +1,72 @@
-# AgentSpendGuard
+# IntentLock — Policy-Recheck Escrow
 
 Exact-approval payment guardrail for AI agents on Stellar (Soroban).
+Formerly sketched as "AgentSpendGuard"; renamed to avoid collision with
+existing projects of that name.
 
-An AI agent should never be able to move money on a vague "looks good".
-AgentSpendGuard escrows XLM in a Soroban contract and enforces:
+**The twist — TOCTOU defense:** approval is not a blank cheque. Policy
+(per-tx cap, daily cap, allowlist, expiry, pause) is re-checked *at
+execution time*. If the owner lowers the cap or pauses after approving,
+the agent's execute is rejected on-chain even though the intent was
+approved. Prompt injection can propose; it cannot approve, and it
+cannot outrun a policy change.
 
-1. **Draft first** — the agent only *proposes* a payment intent
-   (`propose` -> status `Draft`, NOT PAID). Proposing moves no funds.
-2. **Exact human approval** — the owner approves one exact intent id
-   (`approve`). There is no blanket or vague approval.
-3. **Execute once** — the agent executes that approved intent exactly once
-   (`execute`). Replay is rejected on-chain.
-4. **Policy re-checked at execution** — per-transaction cap, daily cap,
-   recipient allowlist, expiry ledger, and pause switch are enforced both
-   at proposal and again at execution time.
-5. **Revoke / pause** — the owner can revoke a pending intent or pause
-   the whole guard at any time.
+Flow: agent `propose` (Draft, NOT PAID) -> owner `approve` exact
+intent id -> agent `execute` once. Replay rejected. Owner can
+`revoke`, `set_paused`, `set_caps`, `set_recipient` anytime.
 
 ## Testnet proof (20 Dec 2026)
 
-- Contract: `CCLQKD63JIBG2WUHHYQTHLSFLHK5JMGRPOS6NTE6OBOM7THVMUYZ7HDR`
-- Execute tx: `ea4c42353bdd8c853f99acb37e7357627826f7cfd3621d76321f70d47f431d7e`
-  (0.5 XLM escrow -> allowlisted recipient; recipient balance
-  10000 -> 10000.5 testnet XLM)
-- Execute-before-approve rejected: contract error #11 (`IntentNotApproved`)
-- Replay rejected: contract error #12 (`AlreadyExecuted`)
+- Contract: `CCFL7UD73B373TX7NKJQ7B66DQCQDBET4WWG3735TIO6TRZ5RK2735D6`
+- Propose 1 XLM draft, execute-before-approve rejected **#11**
+- Owner exact approve tx: `0f1267a973a0e5d14be1cf7474b2adb724c17169dbfbf03ec7e6ef0af7c1db6b`
+- **TOCTOU:** owner lowers cap 1 -> 0.4 XLM after approval
+  (tx `c9b285ded598e22265296503361d0cdf08daff5ca75d589fd8e2f0b8344cad01`), execute rejected **#7 PerTxCapExceeded**
+- Pause after approve, execute rejected **#3 Paused**
+- Unpause, execute once tx: `d757c9597ae300571885ca665a9049dfb210725deb17a824255fd91acac70f71` (1 XLM escrow -> recipient)
+- Replay rejected **#12 AlreadyExecuted**
+- Explorer: https://stellar.expert/explorer/testnet/contract/CCFL7UD73B373TX7NKJQ7B66DQCQDBET4WWG3735TIO6TRZ5RK2735D6
 - Full evidence: `evidence-testnet.json`
+
+Rejected executions are proven by RPC simulation against the live
+contract (simulation error = contract error code); successful steps
+have real tx hashes above.
+
+## Tests
+
+`cargo test` — 7/7: draft/approve/execute/replay, caps+allowlist+pause,
+TOCTOU cap-lowered-after-approve, TOCTOU pause/allowlist-removal,
+boundary amounts (0, negative, cap+1 stroop, exact cap, daily cap
+exact-fill), expiry/revoked/unknown/double-approve, unauthorized caller.
 
 ## Run
 
 ```bash
-# Rust + wasm target
 rustup target add wasm32v1-none
 cargo test
 stellar contract build
-
-# Throwaway TESTNET identities (friendbot-funded, never mainnet keys)
-stellar keys generate asg-owner --network testnet
-stellar keys generate asg-agent --network testnet
-stellar keys generate asg-recipient --network testnet
-# fund each via https://friendbot.stellar.org/?addr=<public-key>
-
 npm install
-node scripts/deploy-testnet.mjs
+node scripts/deploy-testnet.mjs   # throwaway testnet identities via stellar keys
 ```
 
-The deploy script uploads the Wasm, creates the contract, initializes
-policy (per-tx 1 XLM, daily 2.5 XLM), allowlists the recipient, funds
-100 testnet XLM escrow, then runs propose -> rejected execute ->
-exact approve -> execute -> rejected replay.
+UI: `docs/index.html` — LIVE TESTNET panel wires Varial/Freighter
+wallet signing (connect, sign approve/execute XDR, submit to Soroban
+RPC); SIMULATED panel is clearly badged and touches no chain.
 
 ## Honest limitations
 
-- Testnet only so far; no mainnet deployment, no audit.
-- Native XLM (SAC) only; no SEP-41 token choice yet.
-- Single owner / single agent; no multisig or smart-account delegation yet.
+- **Custodial escrow**: the contract holds XLM; this is not a
+  non-custodial `__check_auth` smart account. Trade-off: simple,
+  auditable policy re-check; risk: contract bug = escrow at risk.
+- Testnet only, unaudited, native XLM (SAC) only.
+- Single owner / single agent; no multisig or delegation yet.
+- Human approval per intent by design (anti-injection), so this is a
+  two-step approval escrow, not an autonomous spending firewall.
 - Daily window is UTC-day based on ledger timestamp.
-- Frontend is a browser simulation of the state machine plus live testnet evidence links; wallet signing in the UI is not wired yet.
 
 ## Layout
 
-- `contracts/spend-guard/src/lib.rs` — Soroban contract + unit tests
-- `scripts/deploy-testnet.mjs` — deploy + end-to-end demo (JS SDK)
-- `evidence-testnet.json` — recorded testnet deployment evidence
-- `docs/index.html` — one-page demo UI (GitHub Pages-ready)
+- `contracts/spend-guard/src/lib.rs` — Soroban contract + tests
+- `scripts/deploy-testnet.mjs` — deploy + TOCTOU end-to-end proof
+- `evidence-testnet.json` — recorded testnet evidence
+- `docs/index.html` — demo UI (live wallet + badged simulation)

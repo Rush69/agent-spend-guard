@@ -1,21 +1,66 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>AgentSpendGuard — exact approval for AI agent payments</title>
-<style>body{margin:0;font-family:system-ui;background:#07111f;color:#e8f2ff}main{max-width:760px;margin:auto;padding:24px 16px 48px}.card{background:#0d1d33;border:1px solid #234;border-radius:16px;padding:18px;margin:14px 0}button{background:#ffd84d;border:0;border-radius:10px;padding:12px 16px;font-weight:700;margin:6px 6px 6px 0}button:disabled{opacity:.4}.ok{color:#5eead4}.warn{color:#fbbf24}code{word-break:break-all}input{width:100%;padding:12px;border-radius:10px;border:1px solid #345;background:#07111f;color:#fff;box-sizing:border-box}</style></head>
-<body><main><h1>AgentSpendGuard</h1><p>AI agents propose. Humans approve the exact intent. Stellar executes once.</p>
-<div class="card"><b>Live testnet proof</b><p>Contract<br><code>CCLQKD63JIBG2WUHHYQTHLSFLHK5JMGRPOS6NTE6OBOM7THVMUYZ7HDR</code></p>
-<p>Execute tx<br><a style="color:#7dd3fc" href="https://stellar.expert/explorer/testnet/tx/ea4c42353bdd8c853f99acb37e7357627826f7cfd3621d76321f70d47f431d7e">ea4c4235…d7e</a> · 0.5 XLM escrow → recipient</p>
-<p class="ok">Execute-before-approve rejected #11 · Replay rejected #12</p></div>
-<div class="card"><h2>Try the guardrail</h2><p>Browser simulation of the on-chain state machine. No wallet, no funds.</p>
+<title>IntentLock — Policy-Recheck Escrow for AI agents on Stellar</title>
+<style>body{margin:0;font-family:system-ui;background:#07111f;color:#e8f2ff}main{max-width:760px;margin:auto;padding:24px 16px 48px}.card{background:#0d1d33;border:1px solid #234;border-radius:16px;padding:18px;margin:14px 0}.live{border-color:#14532d}.sim{border-color:#92400e}button{background:#ffd84d;border:0;border-radius:10px;padding:12px 16px;font-weight:700;margin:6px 6px 6px 0}button:disabled{opacity:.4}.ok{color:#5eead4}.warn{color:#fbbf24}code{word-break:break-all}input{width:100%;padding:12px;border-radius:10px;border:1px solid #345;background:#07111f;color:#fff;box-sizing:border-box;margin:4px 0 10px}a{color:#7dd3fc}.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:800}.bg{background:#14532d;color:#86efac}.bo{background:#92400e;color:#fcd34d}</style></head>
+<body><main><h1>IntentLock</h1><p><b>Policy-Recheck Escrow</b> for AI agents on Stellar. Agents propose. Owners approve the exact intent. Policy is re-checked at execution — if the cap dropped or pause flipped after approval, execute is rejected on-chain.</p>
+<div class="card live"><span class="badge bg">TESTNET LIVE</span> <b>On-chain proof</b>
+<p>Contract<br><code>CCFL7UD73B373TX7NKJQ7B66DQCQDBET4WWG3735TIO6TRZ5RK2735D6</code></p>
+<p>Execute tx (1 XLM)<br><a href="https://stellar.expert/explorer/testnet/tx/d757c9597ae300571885ca665a9049dfb210725deb17a824255fd91acac70f71">d757c9597ae30057…</a></p>
+<p class="ok">TOCTOU proof: approve 1 XLM → owner lowers cap to 0.4 → execute rejected #7 PerTxCapExceeded. Pause after approve → rejected #3. Execute-before-approve #11 · Replay #12.</p></div>
+<div class="card live"><span class="badge bg">LIVE TESTNET</span><h2>Wallet signing (Varial / Freighter)</h2>
+<p>Connect your Varial/Freighter wallet on <b>testnet</b>, then sign a real <code>approve</code> or <code>execute</code> XDR for an intent id. Owner wallet approves; agent wallet executes.</p>
+<label>Contract ID</label><input id="cid" value="CCFL7UD73B373TX7NKJQ7B66DQCQDBET4WWG3735TIO6TRZ5RK2735D6">
+<label>Intent ID</label><input id="iid" type="number" value="0">
+<button id="connect">Connect wallet</button>
+<button id="wapprove" disabled>Sign approve (owner)</button>
+<button id="wexecute" disabled>Sign execute (agent)</button>
+<p id="wlog">Wallet not connected.</p></div>
+<div class="card sim"><span class="badge bo">SIMULATED</span><h2>Try without wallet</h2><p>Browser simulation only. No wallet, no funds, nothing on-chain.</p>
 <label>Amount XLM (per-tx cap 1)</label><input id="amt" type="number" step="0.1" value="0.5">
 <p id="state">State: no intent</p>
-<button id="propose">Agent proposes draft</button><button id="approve" disabled>Owner approves exact intent</button><button id="execute" disabled>Agent executes once</button>
+<button id="propose">Agent proposes draft</button><button id="approve" disabled>Owner approves exact intent</button><button id="lowercap" disabled>Owner lowers cap to 0.4</button><button id="execute" disabled>Agent executes</button>
 <p id="log"></p></div>
-<div class="card"><b>Policy enforced on-chain</b><ul><li>Draft = NOT PAID</li><li>Exact intent approval only</li><li>Per-tx + daily caps</li><li>Recipient allowlist</li><li>Expiry + pause</li><li>Replay rejected</li></ul></div>
-</main><script>
-let s='none';const $=id=>document.getElementById(id);
-function show(m){$('state').textContent='State: '+s;$('log').textContent=m;$('approve').disabled=s!=='Draft NOT PAID';$('execute').disabled=!(s==='Draft NOT PAID'||s==='Approved'||s==='Executed')}
-$('propose').onclick=()=>{let a=parseFloat($('amt').value);if(!(a>0&&a<=1)){show('Rejected: per-tx cap exceeded');return}s='Draft NOT PAID';show('Intent #0 proposed. No funds moved.')};
-$('approve').onclick=()=>{s='Approved';show('Owner approved exact intent #0.')};
-$('execute').onclick=()=>{if(s==='Draft NOT PAID'){show('Rejected #11 IntentNotApproved');return}if(s==='Executed'){show('Rejected #12 AlreadyExecuted — replay blocked');return}s='Executed';show('Paid once. Try execute again: replay is rejected.')};
+<div class="card"><b>Policy enforced on-chain</b><ul><li>Draft = NOT PAID</li><li>Exact intent approval only</li><li>Policy re-check at execute (TOCTOU defense)</li><li>Per-tx + daily caps, recipient allowlist</li><li>Expiry + pause, replay rejected</li></ul>
+<p class="warn">Honest limits: custodial escrow (contract holds XLM), single owner/agent, native XLM only, testnet, unaudited.</p></div>
+</main>
+<script type="module">
+const $=id=>document.getElementById(id);
+// --- LIVE wallet signing ---
+let pub=null, sdk=null, freighter=null;
+$('connect').onclick=async()=>{
+  try{
+    $('wlog').textContent='Loading wallet SDK…';
+    freighter=await import('https://esm.sh/@stellar/freighter-api@6');
+    sdk=await import('https://esm.sh/@stellar/stellar-sdk@17');
+    const access=await freighter.requestAccess();
+    if(access.error) throw new Error(access.error.message||access.error);
+    pub=access.address;
+    const net=await freighter.getNetworkDetails();
+    $('wlog').innerHTML='Connected <code>'+pub+'</code> · network: '+(net.network||net.networkPassphrase||'unknown')+' (must be TESTNET)';
+    $('wapprove').disabled=false; $('wexecute').disabled=false;
+  }catch(e){$('wlog').textContent='Connect failed: '+e.message+' — install Varial/Freighter and set testnet.'}
+};
+async function invoke(fn){
+  const server=new sdk.rpc.Server('https://soroban-testnet.stellar.org');
+  const account=await server.getAccount(pub);
+  const tx=new sdk.TransactionBuilder(account,{fee:'1000000',networkPassphrase:sdk.Networks.TESTNET})
+    .addOperation(sdk.Operation.invokeContractFunction({contract:$('cid').value.trim(),function:fn,args:[sdk.nativeToScVal(BigInt($('iid').value),{type:'u64'})]}))
+    .setTimeout(120).build();
+  const sim=await server.simulateTransaction(tx);
+  if(sdk.rpc.Api.isSimulationError(sim)) throw new Error('Simulation rejected: '+String(sim.error).slice(0,240));
+  const prepared=sdk.rpc.assembleTransaction(tx,sim).build();
+  const signed=await freighter.signTransaction(prepared.toXDR(),{networkPassphrase:sdk.Networks.TESTNET,address:pub});
+  if(signed.error) throw new Error(signed.error.message||signed.error);
+  const sent=await server.sendTransaction(sdk.TransactionBuilder.fromXDR(signed.signedTxXdr,sdk.Networks.TESTNET));
+  $('wlog').innerHTML=fn+' sent: <a href="https://stellar.expert/explorer/testnet/tx/'+sent.hash+'">'+sent.hash+'</a> status '+sent.status;
+}
+$('wapprove').onclick=async()=>{try{await invoke('approve')}catch(e){$('wlog').textContent='Approve failed: '+e.message}};
+$('wexecute').onclick=async()=>{try{await invoke('execute')}catch(e){$('wlog').textContent='Execute failed: '+e.message}};
+// --- SIMULATED ---
+let s='none',cap=1;
+function show(m){$('state').textContent='State: '+s+' · per-tx cap '+cap+' XLM';$('log').textContent=m;$('approve').disabled=s!=='Draft NOT PAID';$('lowercap').disabled=s!=='Approved';$('execute').disabled=!['Draft NOT PAID','Approved','Executed'].includes(s)}
+$('propose').onclick=()=>{let a=parseFloat($('amt').value);cap=1;if(!(a>0&&a<=cap)){show('Rejected #7 PerTxCapExceeded');return}s='Draft NOT PAID';show('Intent proposed. No funds moved.')};
+$('approve').onclick=()=>{s='Approved';show('Owner approved exact intent.')};
+$('lowercap').onclick=()=>{cap=0.4;show('Owner lowered cap after approval. Now try execute — TOCTOU re-check must reject.')};
+$('execute').onclick=()=>{let a=parseFloat($('amt').value);if(s==='Draft NOT PAID'){show('Rejected #11 IntentNotApproved');return}if(s==='Executed'){show('Rejected #12 AlreadyExecuted — replay blocked');return}if(a>cap){show('Rejected #7 PerTxCapExceeded — policy changed after approval (TOCTOU)');return}s='Executed';show('Paid once.')};
 show('');
 </script></body></html>
