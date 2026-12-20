@@ -55,7 +55,24 @@ have real tx hashes. Reproduce the whole sequence with
 
 Policy-version binding is an **audit snapshot, not automatic cancellation**: if the cap is *raised* after approval, execute still succeeds because current policy is satisfied (proven by `cap_raised_after_approve_execute_still_ok`). Only drift that makes the approved intent violate current policy blocks, with a typed error.
 
-Wallet-popup note: the deployed proof contract's owner/agent are throwaway testnet script keys, so a personal Varial/Freighter wallet cannot approve/execute on it (`require_auth`). A popup proof needs a fresh contract initialized with the user's wallet as owner/agent, funded escrow, and a proposed intent. The UI now diagnoses extension presence, testnet network, role match, unfunded accounts, and polls tx status — but no wallet-popup proof is claimed yet.
+### Fresh wallet-proof contract (20 Dec 2026)
+
+The recorded proof above uses throwaway script keys, so a second
+contract was deployed for a real wallet popup:
+[`CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV`](https://stellar.expert/explorer/testnet/contract/CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV)
+— owner = agent = recipient =
+`GCE7PRSYMYAOKYJPO7GTQZQ3S6UZPI4XXZBM6FQX23NOJMLKP5IMNS3P` (the builder's testnet wallet),
+escrow funded **10 XLM**, policy **v2** (per-tx cap 1 XLM, daily
+2.5 XLM), intent **#0 Draft 0.5 XLM NOT PAID** ready to approve and
+execute from the live UI's wallet card. Deployment is atomic via the
+Soroban constructor (owner/agent/policy/allowlist + seeded Draft
+intent in the create-contract tx, signed by a throwaway deployer —
+no user secret needed); approve simulation as the wallet succeeds
+and execute-before-approve rejects `#11`. Evidence:
+[`evidence-wallet-proof.json`](evidence-wallet-proof.json), reproduce
+with `node scripts/deploy-wallet-proof.mjs <G... address>`. Wallet
+popup proof itself is recorded by the wallet owner; not claimed
+until that recording exists.
 
 Typed drift errors: `#13 PolicyDriftedCapExceeded`,
 `#14 PolicyDriftedAllowlistRemoved`, `#15 PolicyDriftedPaused`,
@@ -70,7 +87,7 @@ are the durable audit trail).
 
 ## Tests
 
-`cargo test` — **23/23**:
+`cargo test` — **24/24**:
 
 - draft NOT PAID (balances unchanged), approve → execute once, replay
 - policy version starts at 1, bumps only on real change (no-op writes)
@@ -84,7 +101,7 @@ are the durable audit trail).
 - expiry exact ledger OK, one past expired
 - double-approve / double-execute / revoke-after-execute
 - unauthorized callers (no auth), owner-vs-agent auth separation
-- init twice, invalid caps at init and `set_caps` (version unchanged)
+- constructor seeds Draft intent #0 (owner == agent case), invalid caps panic at deploy; invalid `set_caps` rejected, version unchanged
 - multiple intents independent, `get_policy` snapshot, policy event
 
 ## Run
@@ -94,7 +111,8 @@ rustup target add wasm32v1-none
 cargo test
 cargo build --target wasm32v1-none --release -p spend-guard
 npm install
-node scripts/deploy-testnet.mjs   # throwaway testnet identities via stellar keys
+node scripts/deploy-testnet.mjs   # recorded TOCTOU proof sequence
+node scripts/deploy-wallet-proof.mjs <G... address>  # fresh owner=agent=wallet contract + seeded Draft intent
 ```
 
 UI: `docs/index.html`, live at https://rush69.github.io/agent-spend-guard/
@@ -126,7 +144,8 @@ policy-version logic locally.
 
 ## Layout
 
-- `contracts/spend-guard/src/lib.rs` — Soroban contract + 23 tests
+- `contracts/spend-guard/src/lib.rs` — Soroban contract + 24 tests
 - `scripts/deploy-testnet.mjs` — deploy + policy-drift proof sequence
-- `evidence-testnet.json` — recorded testnet evidence (txs, codes, snapshots)
+- `evidence-testnet.json` — recorded TOCTOU proof evidence (txs, codes, snapshots)
+- `scripts/deploy-wallet-proof.mjs` + `evidence-wallet-proof.json` — fresh wallet-owner contract deployment
 - `docs/index.html` — demo UI (read-only proof, wallet signing, badged simulation)

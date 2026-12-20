@@ -157,9 +157,17 @@ pub struct SpendGuard;
 
 #[contractimpl]
 impl SpendGuard {
-    /// Initialize once. `token` is the native-asset SAC on the target network.
-    /// Policy starts at version 1.
-    pub fn init(
+    /// Atomic deploy-time initialization (Soroban constructor): the
+    /// deployer sets owner/agent/policy in the create-contract tx, so
+    /// there is no uninitialized window and no owner signature is
+    /// needed to *configure* the contract (owner auth still gates
+    /// approve/policy changes, agent auth gates propose/execute).
+    /// `token` is the native-asset SAC. Policy starts at v1; the
+    /// initial allowlisted recipient bumps it to v2. If
+    /// `initial_amount > 0`, intent #0 is seeded as a Draft
+    /// (NOT PAID) to `recipient` — used for wallet-popup proof
+    /// deployments where owner == agent == the user's wallet.
+    pub fn __constructor(
         env: Env,
         owner: Address,
         agent: Address,
@@ -167,14 +175,16 @@ impl SpendGuard {
         per_tx_cap: i128,
         daily_cap: i128,
         expiry_ledger: u32,
-    ) -> Result<(), Error> {
-        if env.storage().instance().has(&DataKey::Owner) {
-            return Err(Error::AlreadyInitialized);
-        }
+        recipient: Address,
+        initial_amount: i128,
+        memo_hash: BytesN<32>,
+    ) {
         if per_tx_cap <= 0 || daily_cap < per_tx_cap {
-            return Err(Error::AmountInvalid);
+            panic!("invalid caps");
         }
-        owner.require_auth();
+        if initial_amount < 0 || initial_amount > per_tx_cap || initial_amount > daily_cap {
+            panic!("invalid initial amount");
+        }
         let s = env.storage().instance();
         s.set(&DataKey::Owner, &owner);
         s.set(&DataKey::Agent, &agent);
@@ -185,7 +195,26 @@ impl SpendGuard {
         s.set(&DataKey::Paused, &false);
         s.set(&DataKey::PolicyVersion, &1u32);
         s.set(&DataKey::NextIntent, &0u64);
-        Ok(())
+        env.storage()
+            .persistent()
+            .set(&DataKey::Allowed(recipient.clone()), &true);
+        Self::bump_policy_version(&env); // allowlist add: v1 -> v2
+        if initial_amount > 0 {
+            let intent = Intent {
+                recipient,
+                amount: initial_amount,
+                memo_hash,
+                status: Status::Draft,
+                created_ledger: env.ledger().sequence(),
+                approved_policy_version: 0,
+                approved_per_tx_cap: 0,
+            };
+            env.storage()
+                .persistent()
+                .set(&DataKey::Intent(0u64), &intent);
+            s.set(&DataKey::NextIntent, &1u64);
+            IntentDraft { intent_id: 0, amount: initial_amount }.publish(&env);
+        }
     }
 
     pub fn set_recipient(env: Env, recipient: Address, allowed: bool) -> Result<(), Error> {
@@ -515,10 +544,14 @@ mod test {
         let sac = env.register_stellar_asset_contract_v2(owner.clone());
         let token_id = sac.address();
         token::StellarAssetClient::new(&env, &token_id).mint(&owner, &1_000_000_000);
-        let cid = env.register(SpendGuard, ());
+        let cid = env.register(
+            SpendGuard,
+            SpendGuardArgs::__constructor(
+                &owner, &agent, &token_id, &XLM, &25_000_000, &1_000_000,
+                &recipient, &0, &BytesN::from_array(&env, &[0; 32]),
+            ),
+        );
         let client = SpendGuardClient::new(&env, &cid);
-        client.init(&owner, &agent, &token_id, &XLM, &25_000_000, &1_000_000);
-        client.set_recipient(&recipient, &true);
         // Fund escrow with 100 XLM (stroops).
         token::Client::new(&env, &token_id).transfer(&owner, &cid, &1_000_000_000);
         (env, client, owner, agent, recipient, token_id)
@@ -806,25 +839,48 @@ mod test {
     }
 
     #[test]
-    fn init_twice_and_invalid_caps_rejected() {
-        let (env, client, owner, agent, _r, token_id) = setup();
-        assert_eq!(
-            client.try_init(&owner, &agent, &token_id, &XLM, &25_000_000, &1_000_000),
-            Err(Ok(Error::AlreadyInitialized))
+    fn constructor_seeds_draft_intent() {
+        // Seeded initial intent: Draft #0, NOT PAID, policy v2.
+        let env = Env::default();
+        env.mock_all_auths();
+        env.ledger().set_sequence_number(100);
+        env.ledger().set_timestamp(1_800_000_000);
+        let owner = Address::generate(&env);
+        let recipient = Address::generate(&env);
+        let sac = env.register_stellar_asset_contract_v2(owner.clone());
+        let token_id = sac.address();
+        let cid = env.register(
+            SpendGuard,
+            SpendGuardArgs::__constructor(
+                &owner, &owner, &token_id, &XLM, &25_000_000, &1_000_000,
+                &recipient, &5_000_000, &hash(&env, 9),
+            ),
         );
-        // Fresh contract: invalid cap combinations rejected at init.
-        let cid2 = env.register(SpendGuard, ());
-        let c2 = SpendGuardClient::new(&env, &cid2);
-        assert_eq!(
-            c2.try_init(&owner, &agent, &token_id, &0, &25_000_000, &1_000_000),
-            Err(Ok(Error::AmountInvalid))
+        let client = SpendGuardClient::new(&env, &cid);
+        assert_eq!(client.policy_version(), 2);
+        let intent = client.get_intent(&0);
+        assert_eq!(intent.status, Status::Draft);
+        assert_eq!(intent.amount, 5_000_000);
+        assert_eq!(intent.recipient, recipient);
+        assert!(client.is_allowed(&recipient));
+    }
+
+    #[test]
+    #[should_panic]
+    fn constructor_invalid_caps_panic() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let owner = Address::generate(&env);
+        let recipient = Address::generate(&env);
+        let sac = env.register_stellar_asset_contract_v2(owner.clone());
+        let token_id = sac.address();
+        env.register(
+            SpendGuard,
+            SpendGuardArgs::__constructor(
+                &owner, &owner, &token_id, &0, &25_000_000, &1_000_000,
+                &recipient, &0, &hash(&env, 9),
+            ),
         );
-        assert_eq!(
-            c2.try_init(&owner, &agent, &token_id, &XLM, &(XLM - 1), &1_000_000),
-            Err(Ok(Error::AmountInvalid))
-        );
-        assert_eq!(c2.try_get_policy(), Err(Ok(Error::NotInitialized)));
-        assert_eq!(c2.policy_version(), 0);
     }
 
     #[test]

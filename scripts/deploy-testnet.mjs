@@ -98,23 +98,23 @@ const wasm = fs.readFileSync("target/wasm32v1-none/release/spend_guard.wasm");
 const up = await submit(owner, StellarSdk.Operation.uploadContractWasm({ wasm }), "upload-wasm");
 const wasmHash = Buffer.from(StellarSdk.scValToNative(up.returnValue));
 console.log("wasmHash", wasmHash.toString("hex"));
+const latest0 = (await server.getLatestLedger()).sequence;
 const created = await submit(owner, StellarSdk.Operation.createCustomContract({
   wasmHash,
   address: StellarSdk.Address.fromString(owner.publicKey()),
   salt: crypto.randomBytes(32),
-}), "create-contract");
+  constructorArgs: [
+    addr(owner.publicKey()), addr(agent.publicKey()), addr(NATIVE_SAC),
+    i128(10_000_000), i128(25_000_000),
+    StellarSdk.nativeToScVal(latest0 + 500_000, { type: "u32" }),
+    addr(recipient.publicKey()), i128(0),
+    StellarSdk.nativeToScVal(Buffer.alloc(32), { type: "bytes" }),
+  ],
+}), "create-contract-constructor-init-v2");
 const contractId = String(StellarSdk.scValToNative(created.returnValue));
 console.log("CONTRACT_ID", contractId);
 
-// 2. Init policy v1: per-tx 1 XLM, daily 2.5 XLM; allowlist bumps to v2.
-const latest = (await server.getLatestLedger()).sequence;
-await submit(owner, call(contractId, "init", [
-  addr(owner.publicKey()), addr(agent.publicKey()), addr(NATIVE_SAC),
-  i128(10_000_000), i128(25_000_000),
-  StellarSdk.nativeToScVal(latest + 500_000, { type: "u32" }),
-]), "init-policy-v1");
-await submit(owner, call(contractId, "set_recipient", [addr(recipient.publicKey()), bool(true)]),
-  "allowlist-recipient-v2");
+// 2. Constructor already set policy + allowlist (v2). Fund escrow.
 await submit(owner, call(NATIVE_SAC, "transfer", [
   addr(owner.publicKey()), addr(contractId), i128(1_000_000_000),
 ]), "fund-escrow-100xlm");

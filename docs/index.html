@@ -65,8 +65,8 @@ small{color:#93b4d8}
 <div class="card live"><span class="badge bg">LIVE TESTNET</span><h2>Wallet signing (desktop)</h2>
 <div class="banner">Signing needs the <b>Varial / Freighter browser extension on desktop</b>, set to <b>testnet</b>. On a phone, use the read-only proof above and the simulated preview below — no dead buttons, nothing to install.</div>
 <p>Owner wallet signs <code>approve</code>; agent wallet signs <code>execute</code>. Rejections show the raw contract error code from RPC simulation, not hardcoded text.</p>
-<p class="warn"><b>Role binding:</b> this deployed proof contract's owner/agent are throwaway testnet script keys (see <code>evidence-testnet.json</code>), so a personal wallet will be rejected by <code>require_auth</code> on approve/execute here. A wallet-popup proof needs a fresh contract initialized with your wallet as owner (and agent, or a second account as agent), funded escrow, and a proposed intent — this page does not deploy/init/fund. Connect below still verifies extension, network, and role match honestly.</p>
-<label>Contract ID</label><input id="cid" value="CB75GIKZHGS2NPLV5EUE57CIKGYY77FQXCWFDHES3JHEMJKO7SAQKWIW">
+<p class="ok"><b>Fresh wallet-proof contract ready:</b> <code>CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV</code> — owner = agent = recipient = <code>GCE7PRSYMYAOKYJPO7GTQZQ3S6UZPI4XXZBM6FQX23NOJMLKP5IMNS3P</code>, escrow funded <b>10 XLM</b>, policy v2 (per-tx cap 1 XLM), intent <b>#0 Draft 0.5 XLM NOT PAID</b> seeded by the constructor. <a href="https://stellar.expert/explorer/testnet/contract/CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV">View on Stellar Expert</a>. Steps: Connect wallet (testnet) → Sign approve → Sign execute. The recorded TOCTOU proof above stays on its own contract.</p>
+<label>Contract ID</label><input id="cid" value="CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV">
 <label>Intent ID</label><input id="iid" type="number" value="0">
 <button id="connect">Connect wallet</button>
 <button id="wapprove" disabled>Sign approve (owner)</button>
@@ -86,12 +86,13 @@ small{color:#93b4d8}
 <li>Exact intent approval only, with policy version + cap snapshot</li>
 <li>Policy re-check at execute; drift blocks with typed <code>PolicyDrifted*</code> errors (#13–#16)</li>
 <li>Per-tx + daily caps (UTC-day window), recipient allowlist</li>
-<li>Expiry + pause, replay rejected, 23 adversarial/boundary tests</li></ul>
+<li>Expiry + pause, replay rejected, 24 adversarial/boundary tests</li></ul>
 <p class="warn">Honest limits: custodial escrow (contract holds XLM, not a non-custodial <code>__check_auth</code> smart account), single owner/agent, native XLM only, testnet, unaudited, wallet signing is desktop-extension only.</p></div>
 </main>
 <script type="module">
 const $=id=>document.getElementById(id);
 const CONTRACT='CB75GIKZHGS2NPLV5EUE57CIKGYY77FQXCWFDHES3JHEMJKO7SAQKWIW';
+const WALLET_CONTRACT='CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV';
 const READER='GDYHMG7YFOOV434H32OZ5Q3QONCITPH4O3QDCE2XNFEMEZCHKN7ZCEZW'; // funded testnet account, simulation source only
 const ERRORS={1:'AlreadyInitialized',2:'NotInitialized',3:'Paused',4:'Expired',5:'RecipientNotAllowed',6:'AmountInvalid',7:'PerTxCapExceeded',8:'DailyCapExceeded',9:'IntentNotFound',10:'IntentNotDraft',11:'IntentNotApproved',12:'AlreadyExecuted',13:'PolicyDriftedCapExceeded',14:'PolicyDriftedAllowlistRemoved',15:'PolicyDriftedPaused',16:'PolicyDriftedDailyCapExceeded'};
 const xlm=s=>(Number(BigInt(s))/1e7).toString()+' XLM';
@@ -143,7 +144,7 @@ async function readCall(fn,args=[]){
 })();
 // --- LIVE wallet signing (desktop extension) ---
 let pub=null, freighter=null;
-const KNOWN_ROLES={owner:'GDYHMG7YFOOV434H32OZ5Q3QONCITPH4O3QDCE2XNFEMEZCHKN7ZCEZW',agent:'GCDYOY3YKOX65LDGANINYKFXLTGIFXEA3CEF4SH6RM65MM4XRENCJRK7'};
+const KNOWN_ROLES={owner:'GCE7PRSYMYAOKYJPO7GTQZQ3S6UZPI4XXZBM6FQX23NOJMLKP5IMNS3P',agent:'GCE7PRSYMYAOKYJPO7GTQZQ3S6UZPI4XXZBM6FQX23NOJMLKP5IMNS3P'};
 $('connect').onclick=async()=>{
   try{
     $('wlog').textContent='Loading wallet SDK…';
@@ -162,8 +163,8 @@ $('connect').onclick=async()=>{
     if(net&&net.error) throw new Error(errMsg(net.error));
     const s=await loadSdk();
     const isTestnet=net&&(net.networkPassphrase===s.Networks.TESTNET||/test/i.test(net.network||''));
-    const isDefault=$('cid').value.trim()===CONTRACT;
-    const role=isDefault?(pub===KNOWN_ROLES.owner?'matches OWNER':pub===KNOWN_ROLES.agent?'matches AGENT':'matches NEITHER owner nor agent of this proof contract — approve/execute will fail require_auth'):'custom contract, role unknown';
+    const isDefault=$('cid').value.trim()===WALLET_CONTRACT;
+    const role=isDefault?(pub===KNOWN_ROLES.owner&&pub===KNOWN_ROLES.agent?'matches OWNER + AGENT of the fresh wallet-proof contract — approve and execute both signable':pub===KNOWN_ROLES.owner?'matches OWNER':pub===KNOWN_ROLES.agent?'matches AGENT':'matches NEITHER owner nor agent of the fresh wallet-proof contract — approve/execute will fail require_auth'):'custom contract, role unknown';
     $('wlog').innerHTML='Connected <code>'+pub+'</code> · network: '+((net&&(net.network||net.networkPassphrase))||'unknown')+(isTestnet?' ✓ TESTNET':' — <b>NOT testnet: switch extension network to Testnet, signing disabled</b>')+'<br>Role: '+role;
     $('wapprove').disabled=!isTestnet; $('wexecute').disabled=!isTestnet;
   }catch(e){$('wlog').textContent='Connect failed: '+errMsg(e)+' — desktop Varial/Freighter, unlocked, testnet.'}
