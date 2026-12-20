@@ -1,5 +1,9 @@
 # IntentLock — Policy-Recheck Escrow
 
+**Live app:** https://rush69.github.io/agent-spend-guard/ — read-only
+on-chain proof by default (phone-friendly, no wallet needed); wallet
+signing is a desktop Varial/Freighter extension flow.
+
 Exact-approval payment guardrail for AI agents on Stellar (Soroban),
 with **policy-version binding**: approval snapshots the policy version
 and per-tx cap, and execution re-checks current policy. If policy
@@ -87,8 +91,8 @@ npm install
 node scripts/deploy-testnet.mjs   # throwaway testnet identities via stellar keys
 ```
 
-UI: `docs/index.html` — serve the `docs/` folder with any static host
-(or enable GitHub Pages on `main`/`docs`), or open the file locally. Default view is **read-only
+UI: `docs/index.html`, live at https://rush69.github.io/agent-spend-guard/
+(GitHub Pages, `main`/`docs`). Default view is **read-only
 on-chain proof** — live policy version/caps/spent/escrow balance and
 the intent #0 policy diff pulled from Soroban testnet RPC, no wallet
 needed, phone-friendly. Wallet signing (Varial/Freighter) is a
