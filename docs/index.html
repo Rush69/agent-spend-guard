@@ -25,7 +25,7 @@ small{color:#93b4d8}
 </style></head>
 <body><main>
 <h1>IntentLock</h1>
-<p><b>Policy-Recheck Escrow</b> for AI agents on Stellar. Agents propose. Owners approve the exact intent — approval snapshots the <b>policy version + cap</b>. Policy is re-checked at execution: if the cap dropped, allowlist was revoked, or pause flipped after approval, execute is rejected on-chain with a typed <code>PolicyDrifted*</code> error. Stale approvals cannot outrun a policy change.</p>
+<p><b>Policy-Recheck Escrow</b> for AI agents on Stellar. Agents propose. Owners approve the exact intent — approval snapshots the <b>policy version + cap</b>. Policy is re-checked at execution: if the cap dropped, the daily cap was lowered (#16), allowlist was revoked, or pause flipped after approval, execute is rejected on-chain with a typed <code>PolicyDrifted*</code> error. Stale approvals cannot outrun a policy change.</p>
 
 <div class="card live"><span class="badge bg">TESTNET LIVE · READ-ONLY</span> <b>On-chain proof — no wallet needed</b>
 <p>Contract<br><code id="cidText">CCLPUEJJLXTDZ4T6INMG5Z262QHRHUSB4UCGAV6I2SGPOPQGRICQIDAT</code><br>
@@ -41,16 +41,16 @@ small{color:#93b4d8}
 <p id="liveState"><small>Reading live state from Soroban testnet RPC…</small></p>
 <table>
 <tr><td>1. Agent proposes 1 XLM draft (NOT PAID)</td><td>intent #0, escrow funded 100 XLM</td></tr>
-<tr><td>2. Execute before approve</td><td class="bad">rejected #11 IntentNotApproved</td></tr>
-<tr><td>3. Exact approve (real tx)</td><td><a href="https://stellar.expert/explorer/testnet/tx/ff82760c3d794d9bcac7a59a3a9f7bb1961de6c2cfe0d94e291a5a9d23405865">ff82760c…</a></td></tr>
+<tr><td>2. Execute intent #0 before approve</td><td class="bad">rejected #11 IntentNotApproved</td></tr>
+<tr><td>3. Exact approve intent #0 (real tx)</td><td><a href="https://stellar.expert/explorer/testnet/tx/ff82760c3d794d9bcac7a59a3a9f7bb1961de6c2cfe0d94e291a5a9d23405865">ff82760c…</a></td></tr>
 <tr><td>4. Owner lowers cap 1.0 → 0.4 after approval (real tx)</td><td><a href="https://stellar.expert/explorer/testnet/tx/51275941f3554af28cbc136d8ad0fbef84da216dfa9ed44f94f45fd80b99c30f">51275941…</a></td></tr>
-<tr><td>5. Execute under drifted cap</td><td class="bad">rejected #13 PolicyDriftedCapExceeded</td></tr>
-<tr><td>6. Cap restored, then paused after approval</td><td class="bad">rejected #15 PolicyDriftedPaused</td></tr>
-<tr><td>7. Unpaused, execute 1 XLM exactly once (real tx)</td><td><a href="https://stellar.expert/explorer/testnet/tx/076ea36bfe208c0d1c11eea1db874152e37c82406ef51e35f574676165dd57f3">076ea36b…</a></td></tr>
-<tr><td>8. Replay executed intent</td><td class="bad">rejected #12 AlreadyExecuted</td></tr>
+<tr><td>5. Execute intent #0 under drifted cap</td><td class="bad">rejected #13 PolicyDriftedCapExceeded</td></tr>
+<tr><td>6. Cap restored, then paused after approval of intent #0</td><td class="bad">rejected #15 PolicyDriftedPaused</td></tr>
+<tr><td>7. Unpaused, execute intent #0 1 XLM exactly once (real tx)</td><td><a href="https://stellar.expert/explorer/testnet/tx/076ea36bfe208c0d1c11eea1db874152e37c82406ef51e35f574676165dd57f3">076ea36b…</a></td></tr>
+<tr><td>8. Replay executed intent #0</td><td class="bad">rejected #12 AlreadyExecuted</td></tr>
 <tr><td>9. Intent #1 (0.5 XLM): allowlist revoked after approval</td><td class="bad">rejected #14 PolicyDriftedAllowlistRemoved</td></tr>
 <tr><td>10. Allowlist restored, execute intent #1 0.5 XLM (real tx; spent today now 1.0 + 0.5 = 1.5 XLM)</td><td><a href="https://stellar.expert/explorer/testnet/tx/926585e0fa34106848a0cd58addecd5bbfaf3ae04fa1759ff30a2375f8a2d8a8">926585e0…</a></td></tr>
-<tr><td>11. Approve a fresh intent while per-tx cap is already below its amount</td><td class="bad">rejected #7 PerTxCapExceeded (approve re-checks policy; cap restored after)</td></tr>
+<tr><td>11. Approve a fresh intent (approve-check) while per-tx cap is already below its amount</td><td class="bad">rejected #7 PerTxCapExceeded (approve re-checks policy; cap restored after)</td></tr>
 <tr><td>12. Daily cap lowered 2.5 → 1.0 after approval (intent #2, spent 1.5 + 1.0)</td><td class="bad">rejected #16 PolicyDriftedDailyCapExceeded · <a href="https://stellar.expert/explorer/testnet/tx/c47dc20d31186e18f8be4004557d264e448916abac3bb691bd9a72df69822c6b">lower tx c47dc20d…</a></td></tr>
 <tr><td>13. Owner withdraw 1 XLM (recovery; escrow 97.5 XLM after)</td><td><a href="https://stellar.expert/explorer/testnet/tx/299f8b0e35ee8fee7ee97605c3ce81b5526d02eb49681e81ed98a389c9b64d45">299f8b0e…</a></td></tr>
 </table>
@@ -70,7 +70,7 @@ small{color:#93b4d8}
 <div class="card live"><span class="badge bg">LIVE TESTNET</span><h2>Wallet signing (desktop)</h2>
 <div class="banner">Signing needs the <b>Varial / Freighter browser extension on desktop</b>, set to <b>testnet</b>. On a phone, use the read-only proof above and the simulated preview below — no dead buttons, nothing to install.</div>
 <p>New intents are proposed by the agent via CLI — <code>stellar contract invoke … propose</code> against the running contract (<code>scripts/deploy-wallet-proof.mjs</code> deploys a <i>fresh</i> wallet-proof contract with a seeded Draft #0; it does not propose into this one). This panel signs the human steps: owner wallet signs <code>approve</code>, agent wallet signs <code>execute</code>. On <code>CBAKBDSV…7XQLV</code>, intent #0 is already approved + executed — re-running returns an already-approved / #12 AlreadyExecuted error; propose a new intent first. Rejections show the raw contract error code from RPC simulation, not hardcoded text.</p>
-<p class="ok"><b>Fresh wallet-proof contract ready:</b> <code>CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV</code> — owner = agent = recipient = <code>GCE7PRSYMYAOKYJPO7GTQZQ3S6UZPI4XXZBM6FQX23NOJMLKP5IMNS3P</code>, escrow funded <b>10 XLM</b>, policy v2 (per-tx cap 1 XLM), intent <b>#0 0.5 XLM approved + executed via wallet popup</b> (recorded deployment). <a href="https://stellar.expert/explorer/testnet/contract/CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV">View on Stellar Expert</a>. Steps: Connect wallet (testnet) → Sign approve → Sign execute. The recorded TOCTOU proof above stays on its own contract.</p>
+<p class="ok"><b>Wallet-proof contract (recorded; pre-hardening WASM, 24-test build):</b> <code>CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV</code> — owner = agent = recipient = <code>GCE7PRSYMYAOKYJPO7GTQZQ3S6UZPI4XXZBM6FQX23NOJMLKP5IMNS3P</code>, escrow funded <b>10 XLM</b>, policy v2 (per-tx cap 1 XLM), intent <b>#0 0.5 XLM approved + executed via wallet popup</b> (recorded deployment). <a href="https://stellar.expert/explorer/testnet/contract/CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV">View on Stellar Expert</a>. Intent #0 is already executed — connect only to sign a newly proposed intent. The hardened TOCTOU proof above stays on its own contract.</p>
 <label>Contract ID</label><input id="cid" value="CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV">
 <label>Intent ID</label><input id="iid" type="number" value="0">
 <button id="connect">Connect wallet</button>

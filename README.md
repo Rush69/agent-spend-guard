@@ -99,6 +99,8 @@ Approve re-checks current policy in full — paused `#3`, expired
 `#4`, allowlist `#5`, per-tx cap `#7`, daily cap `#8` — with plain
 codes, since no approval snapshot exists yet.
 
+### Hardening scope — proven on testnet vs unit-covered
+
 **Proven on testnet vs unit tests:** proven on testnet — drift
 `#13`–`#16`, approve-under-violated-policy `#7`, replay `#12`,
 execute-before-approve `#11`, owner `withdraw` (tx above).
@@ -162,8 +164,8 @@ on-chain proof** — live policy version/caps/spent/escrow balance and
 the intent #0 policy diff pulled from Soroban testnet RPC, no wallet
 needed, phone-friendly. Wallet signing (Varial/Freighter) uses the
 browser extension and is labelled as such; rejections display
-the raw contract error code from RPC simulation. The try-without-
-wallet panel is badged **SIMULATED · NO CHAIN TX** and mirrors the
+the raw contract error code from RPC simulation. The “Try without wallet”
+panel is badged **SIMULATED · NO CHAIN TX** and mirrors the
 policy-version logic locally.
 
 ## Known limitations
@@ -192,5 +194,6 @@ policy-version logic locally.
 - `contracts/spend-guard/src/lib.rs` — Soroban contract + 30 tests
 - `scripts/deploy-testnet.mjs` — deploy + policy-drift proof sequence
 - `evidence-testnet.json` — recorded TOCTOU proof evidence (txs, codes, snapshots)
+- `evidence-testnet-v24.json` — archived pre-hardening proof evidence (previous contract `CB75GIKZ…KWIW`, 24-test build)
 - `scripts/deploy-wallet-proof.mjs` + `evidence-wallet-proof.json` — fresh wallet-owner contract deployment
 - `docs/index.html` — demo UI (read-only proof, wallet signing, badged simulation)
