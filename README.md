@@ -4,7 +4,7 @@
 
 **Live app:** https://rush69.github.io/agent-spend-guard/ — read-only
 on-chain proof by default (phone-friendly, no wallet needed); wallet
-signing is a desktop Varial/Freighter extension flow.
+signing uses the Varial/Freighter browser extension.
 
 Exact-approval payment guardrail for AI agents on Stellar (Soroban),
 with **policy-version binding**: approval snapshots the policy version
@@ -28,6 +28,13 @@ re-checked at execution. Replay rejected. Owner can `revoke`,
 `set_paused`, `set_caps`, `set_recipient` anytime; every real policy
 change bumps `policy_version` (no-op writes do not) and emits a
 `PolicyChanged` event.
+
+## Contracts (testnet)
+
+| Contract | ID | Role |
+|---|---|---|
+| **Wallet contract** (demo popup; one wallet = owner + agent) | [`CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV`](https://stellar.expert/explorer/testnet/contract/CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV) | approve SUCCESS [092f140e…](https://stellar.expert/explorer/testnet/tx/092f140ef6b78d434b1bd9afd752816080345eaa567978be93006bfaef72ba7a), execute SUCCESS [fd8abfff…](https://stellar.expert/explorer/testnet/tx/fd8abfffce7a430d03c6fa18d14d5750ded3204d1d9a84d481219912ccff9a6f) |
+| **Proof contract** (owner/agent roles separate; TOCTOU sequence) | [`CB75GIKZHGS2NPLV5EUE57CIKGYY77FQXCWFDHES3JHEMJKO7SAQKWIW`](https://stellar.expert/explorer/testnet/contract/CB75GIKZHGS2NPLV5EUE57CIKGYY77FQXCWFDHES3JHEMJKO7SAQKWIW) | execute(0) Successful [cbe8c07b…](https://stellar.expert/explorer/testnet/tx/cbe8c07b16d6d7c76360770d60c9ed608e1dd12aaf39ec63889d62f5a5dd59b9), drift rejects #13/#14/#15 |
 
 ## Testnet proof (20 Dec 2026)
 
@@ -120,8 +127,8 @@ UI: `docs/index.html`, live at https://rush69.github.io/agent-spend-guard/
 (GitHub Pages, `main`/`docs`). Default view is **read-only
 on-chain proof** — live policy version/caps/spent/escrow balance and
 the intent #0 policy diff pulled from Soroban testnet RPC, no wallet
-needed, phone-friendly. Wallet signing (Varial/Freighter) is a
-desktop-extension flow and is labelled as such; rejections display
+needed, phone-friendly. Wallet signing (Varial/Freighter) uses the
+browser extension and is labelled as such; rejections display
 the raw contract error code from RPC simulation. The try-without-
 wallet panel is badged **SIMULATED · NO CHAIN TX** and mirrors the
 policy-version logic locally.
@@ -137,7 +144,8 @@ policy-version logic locally.
 - Human approval per intent by design (anti-injection): this is a
   two-step approval escrow, not an autonomous spending firewall.
 - Daily window is UTC-day based on ledger timestamp.
-- Wallet signing needs the Varial/Freighter extension; phones get the
+- Wallet signing needs the Varial/Freighter extension (desktop, or a
+  mobile browser that supports extensions); without it, phones get the
   read-only proof + simulated preview.
 - Drift-blocked events do not persist on a failed tx (Soroban rolls
   back); the typed error code plus approval/current snapshots are
