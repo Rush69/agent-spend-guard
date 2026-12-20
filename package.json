@@ -1,10 +1,11 @@
 {
-  "name": "agent-spend-guard",
+  "name": "intentlock",
   "version": "1.0.0",
-  "description": "",
+  "description": "IntentLock \u2014 policy-version-bound exact-approval escrow for AI agents on Stellar (Soroban)",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "cargo test",
+    "deploy:testnet": "node scripts/deploy-testnet.mjs"
   },
   "keywords": [],
   "author": "",

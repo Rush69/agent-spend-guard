@@ -1,19 +1,81 @@
 #![no_std]
-//! IntentLock — Policy-Recheck Escrow (AgentSpendGuard) — exact-approval payment guardrail for AI agents on Stellar.
+//! IntentLock — Policy-Recheck Escrow: exact-approval payment guardrail
+//! for AI agents on Stellar (Soroban).
 //!
 //! Flow (mirrors a human-approved agent workflow):
 //!   1. Owner funds this contract (escrow) and sets policy:
 //!      agent address, per-tx cap, daily cap, recipient allowlist, expiry.
 //!   2. Agent *proposes* a payment intent -> status Draft (NOT PAID).
 //!      Proposal alone can never move funds.
-//!   3. Owner approves the exact intent id -> status Approved.
+//!   3. Owner approves the exact intent id -> status Approved. Approval
+//!      snapshots the current `policy_version` and per-tx cap into the
+//!      intent, so a later policy change is detectable and auditable.
 //!   4. Agent executes that exact intent once -> native XLM transfer,
 //!      status Executed. Replay is rejected. Caps/allowlist/expiry/pause
 //!      are re-checked at execution time, not only at proposal time.
+//!      If policy drifted after approval (version mismatch) and the
+//!      drifted policy now blocks the payment, execute fails with a
+//!      typed `PolicyDrifted*` error instead of a generic cap error:
+//!      stale approvals cannot outrun a policy change (TOCTOU defense).
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, token, Address, BytesN, Env,
+    contract, contracterror, contractevent, contractimpl, contracttype, token, Address, BytesN,
+    Env,
 };
+
+/// Agent proposed a Draft intent (NOT PAID).
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IntentDraft {
+    #[topic]
+    pub intent_id: u64,
+    pub amount: i128,
+}
+
+/// Owner approved an exact intent; carries the policy snapshot.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IntentApproved {
+    #[topic]
+    pub intent_id: u64,
+    pub approved_policy_version: u32,
+    pub approved_per_tx_cap: i128,
+}
+
+/// Intent executed exactly once under the current policy version.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IntentExecuted {
+    #[topic]
+    pub intent_id: u64,
+    pub amount: i128,
+    pub policy_version: u32,
+}
+
+/// Owner changed policy; version bumped (no-op writes do not emit).
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PolicyChanged {
+    #[topic]
+    pub version: u32,
+    pub per_tx_cap: i128,
+    pub daily_cap: i128,
+    pub paused: bool,
+}
+
+/// Execute blocked because policy drifted after approval. Emitted before
+/// returning the typed error; visible in simulation diagnostics (a
+/// failed tx does not persist events, so the error code + snapshots are
+/// the durable audit trail).
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PolicyDriftBlocked {
+    #[topic]
+    pub intent_id: u64,
+    pub approved_policy_version: u32,
+    pub current_policy_version: u32,
+    pub error_code: u32,
+}
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
@@ -31,6 +93,11 @@ pub enum Error {
     IntentNotDraft = 10,
     IntentNotApproved = 11,
     AlreadyExecuted = 12,
+    // Policy changed after approval and the new policy blocks execution.
+    PolicyDriftedCapExceeded = 13,
+    PolicyDriftedAllowlistRemoved = 14,
+    PolicyDriftedPaused = 15,
+    PolicyDriftedDailyCapExceeded = 16,
 }
 
 #[contracttype]
@@ -50,6 +117,22 @@ pub struct Intent {
     pub memo_hash: BytesN<32>,
     pub status: Status,
     pub created_ledger: u32,
+    /// Policy version snapshot at approval time (0 while Draft).
+    pub approved_policy_version: u32,
+    /// Per-tx cap snapshot at approval time, stroops (0 while Draft).
+    pub approved_per_tx_cap: i128,
+}
+
+/// Read-only policy snapshot for UIs / auditors (single simulate call).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Policy {
+    pub version: u32,
+    pub per_tx_cap: i128,
+    pub daily_cap: i128,
+    pub paused: bool,
+    pub expiry_ledger: u32,
+    pub spent_today: i128,
 }
 
 #[contracttype]
@@ -62,10 +145,11 @@ enum DataKey {
     DailyCap,
     ExpiryLedger,
     Paused,
+    PolicyVersion,
     NextIntent,
     Intent(u64),
     Allowed(Address),
-    SpentDay(u64), // day index -> stroops spent
+    SpentDay(u64), // UTC day index -> stroops spent
 }
 
 #[contract]
@@ -74,6 +158,7 @@ pub struct SpendGuard;
 #[contractimpl]
 impl SpendGuard {
     /// Initialize once. `token` is the native-asset SAC on the target network.
+    /// Policy starts at version 1.
     pub fn init(
         env: Env,
         owner: Address,
@@ -98,34 +183,49 @@ impl SpendGuard {
         s.set(&DataKey::DailyCap, &daily_cap);
         s.set(&DataKey::ExpiryLedger, &expiry_ledger);
         s.set(&DataKey::Paused, &false);
+        s.set(&DataKey::PolicyVersion, &1u32);
         s.set(&DataKey::NextIntent, &0u64);
         Ok(())
     }
 
     pub fn set_recipient(env: Env, recipient: Address, allowed: bool) -> Result<(), Error> {
         Self::owner(&env)?.require_auth();
-        env.storage()
-            .persistent()
-            .set(&DataKey::Allowed(recipient), &allowed);
+        let key = DataKey::Allowed(recipient);
+        let current: bool = env.storage().persistent().get(&key).unwrap_or(false);
+        if current != allowed {
+            env.storage().persistent().set(&key, &allowed);
+            Self::bump_policy_version(&env);
+        }
         Ok(())
     }
 
     /// Owner updates caps. Approved intents are re-checked against the
-    /// new caps at execute time (TOCTOU defense).
+    /// new caps at execute time (TOCTOU defense); a real change bumps
+    /// `policy_version`, a no-op write does not.
     pub fn set_caps(env: Env, per_tx_cap: i128, daily_cap: i128) -> Result<(), Error> {
         Self::owner(&env)?.require_auth();
         if per_tx_cap <= 0 || daily_cap < per_tx_cap {
             return Err(Error::AmountInvalid);
         }
         let s = env.storage().instance();
-        s.set(&DataKey::PerTxCap, &per_tx_cap);
-        s.set(&DataKey::DailyCap, &daily_cap);
+        let old_per_tx: i128 = s.get(&DataKey::PerTxCap).unwrap_or(0);
+        let old_daily: i128 = s.get(&DataKey::DailyCap).unwrap_or(0);
+        if old_per_tx != per_tx_cap || old_daily != daily_cap {
+            s.set(&DataKey::PerTxCap, &per_tx_cap);
+            s.set(&DataKey::DailyCap, &daily_cap);
+            Self::bump_policy_version(&env);
+        }
         Ok(())
     }
 
     pub fn set_paused(env: Env, paused: bool) -> Result<(), Error> {
         Self::owner(&env)?.require_auth();
-        env.storage().instance().set(&DataKey::Paused, &paused);
+        let s = env.storage().instance();
+        let current: bool = s.get(&DataKey::Paused).unwrap_or(false);
+        if current != paused {
+            s.set(&DataKey::Paused, &paused);
+            Self::bump_policy_version(&env);
+        }
         Ok(())
     }
 
@@ -137,7 +237,7 @@ impl SpendGuard {
         memo_hash: BytesN<32>,
     ) -> Result<u64, Error> {
         Self::agent(&env)?.require_auth();
-        Self::check_policy(&env, &recipient, amount)?;
+        Self::check_policy(&env, &recipient, amount, false)?;
         let s = env.storage().instance();
         let id: u64 = s.get(&DataKey::NextIntent).unwrap_or(0);
         let intent = Intent {
@@ -146,13 +246,17 @@ impl SpendGuard {
             memo_hash,
             status: Status::Draft,
             created_ledger: env.ledger().sequence(),
+            approved_policy_version: 0,
+            approved_per_tx_cap: 0,
         };
         env.storage().persistent().set(&DataKey::Intent(id), &intent);
         s.set(&DataKey::NextIntent, &(id + 1));
+        IntentDraft { intent_id: id, amount }.publish(&env);
         Ok(id)
     }
 
-    /// Owner approves one exact intent id. Vague approval does not exist here.
+    /// Owner approves one exact intent id. Vague approval does not exist
+    /// here. Snapshots policy version + per-tx cap for drift detection.
     pub fn approve(env: Env, intent_id: u64) -> Result<(), Error> {
         Self::owner(&env)?.require_auth();
         let mut intent = Self::intent(&env, intent_id)?;
@@ -162,10 +266,19 @@ impl SpendGuard {
         if intent.status != Status::Draft {
             return Err(Error::IntentNotDraft);
         }
+        let s = env.storage().instance();
         intent.status = Status::Approved;
+        intent.approved_policy_version = s.get(&DataKey::PolicyVersion).unwrap_or(1);
+        intent.approved_per_tx_cap = s.get(&DataKey::PerTxCap).unwrap_or(0);
         env.storage()
             .persistent()
             .set(&DataKey::Intent(intent_id), &intent);
+        IntentApproved {
+            intent_id,
+            approved_policy_version: intent.approved_policy_version,
+            approved_per_tx_cap: intent.approved_per_tx_cap,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -182,7 +295,11 @@ impl SpendGuard {
         Ok(())
     }
 
-    /// Agent executes an approved intent exactly once.
+    /// Agent executes an approved intent exactly once. Policy is
+    /// re-checked against *current* policy; if policy drifted since
+    /// approval and now blocks payment, the error is a typed
+    /// `PolicyDrifted*` variant so UIs can render an audit diff
+    /// (approved version/cap vs current version/cap).
     pub fn execute(env: Env, intent_id: u64) -> Result<(), Error> {
         Self::agent(&env)?.require_auth();
         let mut intent = Self::intent(&env, intent_id)?;
@@ -192,8 +309,27 @@ impl SpendGuard {
         if intent.status != Status::Approved {
             return Err(Error::IntentNotApproved);
         }
-        // Re-check policy at execution time (allowlist/caps may have changed).
-        Self::check_policy(&env, &intent.recipient, intent.amount)?;
+        let current_version: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::PolicyVersion)
+            .unwrap_or(1);
+        let drifted = current_version != intent.approved_policy_version;
+        if let Err(e) = Self::check_policy(&env, &intent.recipient, intent.amount, drifted) {
+            if drifted {
+                // Visible in simulation diagnostics; a failed tx does not
+                // persist events, so the typed error code is the durable
+                // evidence and the diff is rebuilt from the snapshots.
+                PolicyDriftBlocked {
+                    intent_id,
+                    approved_policy_version: intent.approved_policy_version,
+                    current_policy_version: current_version,
+                    error_code: e as u32,
+                }
+                .publish(&env);
+            }
+            return Err(e);
+        }
         // Mark executed before the external transfer (replay guard).
         intent.status = Status::Executed;
         env.storage()
@@ -214,11 +350,46 @@ impl SpendGuard {
             &intent.recipient,
             &intent.amount,
         );
+        IntentExecuted {
+            intent_id,
+            amount: intent.amount,
+            policy_version: current_version,
+        }
+        .publish(&env);
         Ok(())
     }
 
     pub fn get_intent(env: Env, intent_id: u64) -> Result<Intent, Error> {
         Self::intent(&env, intent_id)
+    }
+
+    pub fn policy_version(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::PolicyVersion)
+            .unwrap_or(0)
+    }
+
+    pub fn get_policy(env: Env) -> Result<Policy, Error> {
+        let s = env.storage().instance();
+        if !s.has(&DataKey::Owner) {
+            return Err(Error::NotInitialized);
+        }
+        Ok(Policy {
+            version: s.get(&DataKey::PolicyVersion).unwrap_or(1),
+            per_tx_cap: s.get(&DataKey::PerTxCap).unwrap_or(0),
+            daily_cap: s.get(&DataKey::DailyCap).unwrap_or(0),
+            paused: s.get(&DataKey::Paused).unwrap_or(false),
+            expiry_ledger: s.get(&DataKey::ExpiryLedger).unwrap_or(0),
+            spent_today: Self::spent_today(env),
+        })
+    }
+
+    pub fn is_allowed(env: Env, recipient: Address) -> bool {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Allowed(recipient))
+            .unwrap_or(false)
     }
 
     pub fn spent_today(env: Env) -> i128 {
@@ -257,10 +428,34 @@ impl SpendGuard {
             .get(&DataKey::Intent(id))
             .ok_or(Error::IntentNotFound)
     }
-    fn check_policy(env: &Env, recipient: &Address, amount: i128) -> Result<(), Error> {
+    fn bump_policy_version(env: &Env) -> u32 {
+        let s = env.storage().instance();
+        let next: u32 = s.get::<_, u32>(&DataKey::PolicyVersion).unwrap_or(1) + 1;
+        s.set(&DataKey::PolicyVersion, &next);
+        PolicyChanged {
+            version: next,
+            per_tx_cap: s.get::<_, i128>(&DataKey::PerTxCap).unwrap_or(0),
+            daily_cap: s.get::<_, i128>(&DataKey::DailyCap).unwrap_or(0),
+            paused: s.get::<_, bool>(&DataKey::Paused).unwrap_or(false),
+        }
+        .publish(env);
+        next
+    }
+    /// `drifted` = policy version differs from the approval snapshot.
+    /// Blocking failures then report as typed PolicyDrifted* errors.
+    fn check_policy(
+        env: &Env,
+        recipient: &Address,
+        amount: i128,
+        drifted: bool,
+    ) -> Result<(), Error> {
         let s = env.storage().instance();
         if s.get::<_, bool>(&DataKey::Paused).unwrap_or(false) {
-            return Err(Error::Paused);
+            return Err(if drifted {
+                Error::PolicyDriftedPaused
+            } else {
+                Error::Paused
+            });
         }
         let expiry: u32 = s.get(&DataKey::ExpiryLedger).unwrap_or(0);
         if env.ledger().sequence() > expiry {
@@ -271,7 +466,11 @@ impl SpendGuard {
         }
         let per_tx: i128 = s.get(&DataKey::PerTxCap).unwrap_or(0);
         if amount > per_tx {
-            return Err(Error::PerTxCapExceeded);
+            return Err(if drifted {
+                Error::PolicyDriftedCapExceeded
+            } else {
+                Error::PerTxCapExceeded
+            });
         }
         let allowed: bool = env
             .storage()
@@ -279,11 +478,19 @@ impl SpendGuard {
             .get(&DataKey::Allowed(recipient.clone()))
             .unwrap_or(false);
         if !allowed {
-            return Err(Error::RecipientNotAllowed);
+            return Err(if drifted {
+                Error::PolicyDriftedAllowlistRemoved
+            } else {
+                Error::RecipientNotAllowed
+            });
         }
         let daily: i128 = s.get(&DataKey::DailyCap).unwrap_or(0);
         if Self::spent_today(env.clone()) + amount > daily {
-            return Err(Error::DailyCapExceeded);
+            return Err(if drifted {
+                Error::PolicyDriftedDailyCapExceeded
+            } else {
+                Error::DailyCapExceeded
+            });
         }
         Ok(())
     }
@@ -292,8 +499,10 @@ impl SpendGuard {
 #[cfg(test)]
 mod test {
     use super::*;
-    use soroban_sdk::testutils::{Address as _, Ledger};
+    use soroban_sdk::testutils::{Address as _, Events, Ledger};
     use soroban_sdk::{token, Env};
+
+    const XLM: i128 = 10_000_000;
 
     fn setup() -> (Env, SpendGuardClient<'static>, Address, Address, Address, Address) {
         let env = Env::default();
@@ -308,127 +517,364 @@ mod test {
         token::StellarAssetClient::new(&env, &token_id).mint(&owner, &1_000_000_000);
         let cid = env.register(SpendGuard, ());
         let client = SpendGuardClient::new(&env, &cid);
-        client.init(&owner, &agent, &token_id, &10_000_000, &25_000_000, &1_000_000);
+        client.init(&owner, &agent, &token_id, &XLM, &25_000_000, &1_000_000);
         client.set_recipient(&recipient, &true);
         // Fund escrow with 100 XLM (stroops).
         token::Client::new(&env, &token_id).transfer(&owner, &cid, &1_000_000_000);
         (env, client, owner, agent, recipient, token_id)
     }
 
+    fn hash(env: &Env, b: u8) -> BytesN<32> {
+        BytesN::from_array(env, &[b; 32])
+    }
+
     #[test]
     fn draft_approve_execute_once_replay_rejected() {
         let (env, client, _o, _a, recipient, token_id) = setup();
-        let hash = BytesN::from_array(&env, &[7u8; 32]);
-        let id = client.propose(&recipient, &5_000_000, &hash);
-        // Execute before approval must fail.
-        assert_eq!(
-            client.try_execute(&id),
-            Err(Ok(Error::IntentNotApproved))
-        );
+        let id = client.propose(&recipient, &5_000_000, &hash(&env, 7));
+        assert_eq!(client.try_execute(&id), Err(Ok(Error::IntentNotApproved)));
         client.approve(&id);
         client.execute(&id);
-        assert_eq!(
-            token::Client::new(&env, &token_id).balance(&recipient),
-            5_000_000
-        );
-        // Replay rejected.
+        assert_eq!(token::Client::new(&env, &token_id).balance(&recipient), 5_000_000);
         assert_eq!(client.try_execute(&id), Err(Ok(Error::AlreadyExecuted)));
         assert_eq!(client.spent_today(), 5_000_000);
     }
 
     #[test]
-    fn caps_allowlist_pause_enforced() {
+    fn draft_is_not_paid_balances_unchanged() {
+        let (env, client, _o, _a, recipient, token_id) = setup();
+        let escrow_before = client.balance();
+        let id = client.propose(&recipient, &XLM, &hash(&env, 21));
+        assert_eq!(client.get_intent(&id).status, Status::Draft);
+        assert_eq!(client.balance(), escrow_before);
+        assert_eq!(token::Client::new(&env, &token_id).balance(&recipient), 0);
+        assert_eq!(client.spent_today(), 0);
+    }
+
+    #[test]
+    fn caps_allowlist_pause_enforced_at_propose() {
         let (env, client, _o, _a, recipient, _t) = setup();
-        let hash = BytesN::from_array(&env, &[1u8; 32]);
         let stranger = Address::generate(&env);
         assert_eq!(
-            client.try_propose(&stranger, &1_000_000, &hash),
+            client.try_propose(&stranger, &1_000_000, &hash(&env, 1)),
             Err(Ok(Error::RecipientNotAllowed))
         );
         assert_eq!(
-            client.try_propose(&recipient, &20_000_000, &hash),
+            client.try_propose(&recipient, &20_000_000, &hash(&env, 1)),
             Err(Ok(Error::PerTxCapExceeded))
         );
         client.set_paused(&true);
         assert_eq!(
-            client.try_propose(&recipient, &1_000_000, &hash),
+            client.try_propose(&recipient, &1_000_000, &hash(&env, 1)),
             Err(Ok(Error::Paused))
         );
     }
 
     #[test]
-    fn toctou_cap_lowered_after_approve_blocks_execute() {
+    fn policy_version_starts_at_one_and_bumps_only_on_change() {
         let (env, client, _o, _a, recipient, _t) = setup();
-        let hash = BytesN::from_array(&env, &[2u8; 32]);
-        let id = client.propose(&recipient, &10_000_000, &hash); // exactly 1 XLM cap
-        client.approve(&id);
-        client.set_caps(&4_000_000, &25_000_000); // owner lowers cap to 0.4
-        assert_eq!(client.try_execute(&id), Err(Ok(Error::PerTxCapExceeded)));
-        client.set_caps(&10_000_000, &25_000_000);
-        client.execute(&id); // succeeds once policy restored
+        // init v1, allowlist add in setup bumped to v2.
+        assert_eq!(client.policy_version(), 2);
+        client.set_caps(&XLM, &25_000_000); // no-op write
+        assert_eq!(client.policy_version(), 2);
+        client.set_paused(&false); // no-op
+        assert_eq!(client.policy_version(), 2);
+        client.set_recipient(&recipient, &true); // no-op
+        assert_eq!(client.policy_version(), 2);
+        client.set_caps(&4_000_000, &25_000_000);
+        assert_eq!(client.policy_version(), 3);
+        client.set_paused(&true);
+        assert_eq!(client.policy_version(), 4);
+        client.set_recipient(&recipient, &false);
+        assert_eq!(client.policy_version(), 5);
+        let _ = env;
     }
 
     #[test]
-    fn toctou_pause_and_allowlist_removal_after_approve_block_execute() {
+    fn approve_snapshots_policy_version_and_cap() {
         let (env, client, _o, _a, recipient, _t) = setup();
-        let hash = BytesN::from_array(&env, &[3u8; 32]);
-        let id = client.propose(&recipient, &5_000_000, &hash);
+        let id = client.propose(&recipient, &XLM, &hash(&env, 22));
+        let draft = client.get_intent(&id);
+        assert_eq!(draft.approved_policy_version, 0);
+        assert_eq!(draft.approved_per_tx_cap, 0);
+        client.approve(&id);
+        let approved = client.get_intent(&id);
+        assert_eq!(approved.approved_policy_version, client.policy_version());
+        assert_eq!(approved.approved_per_tx_cap, XLM);
+    }
+
+    #[test]
+    fn toctou_cap_lowered_after_approve_typed_drift_error() {
+        let (env, client, _o, _a, recipient, _t) = setup();
+        let id = client.propose(&recipient, &XLM, &hash(&env, 2));
+        client.approve(&id);
+        client.set_caps(&4_000_000, &25_000_000); // 1.0 -> 0.4 XLM after approval
+        assert_eq!(
+            client.try_execute(&id),
+            Err(Ok(Error::PolicyDriftedCapExceeded))
+        );
+        // Intent stays Approved (not consumed) while blocked.
+        assert_eq!(client.get_intent(&id).status, Status::Approved);
+        client.set_caps(&XLM, &25_000_000);
+        client.execute(&id); // policy restored: executes despite version drift
+    }
+
+    #[test]
+    fn toctou_pause_after_approve_typed_drift_error() {
+        let (env, client, _o, _a, recipient, _t) = setup();
+        let id = client.propose(&recipient, &5_000_000, &hash(&env, 23));
         client.approve(&id);
         client.set_paused(&true);
-        assert_eq!(client.try_execute(&id), Err(Ok(Error::Paused)));
+        assert_eq!(client.try_execute(&id), Err(Ok(Error::PolicyDriftedPaused)));
         client.set_paused(&false);
+        client.execute(&id);
+    }
+
+    #[test]
+    fn toctou_allowlist_revoked_after_approve_typed_drift_error() {
+        let (env, client, _o, _a, recipient, _t) = setup();
+        let id = client.propose(&recipient, &5_000_000, &hash(&env, 24));
+        client.approve(&id);
         client.set_recipient(&recipient, &false);
-        assert_eq!(client.try_execute(&id), Err(Ok(Error::RecipientNotAllowed)));
+        assert_eq!(
+            client.try_execute(&id),
+            Err(Ok(Error::PolicyDriftedAllowlistRemoved))
+        );
         client.set_recipient(&recipient, &true);
         client.execute(&id);
     }
 
     #[test]
+    fn toctou_daily_cap_lowered_after_approve_typed_drift_error() {
+        let (env, client, _o, _a, recipient, _t) = setup();
+        // Spend 2.0 of 2.5 daily first.
+        for _ in 0..2 {
+            let id = client.propose(&recipient, &XLM, &hash(&env, 25));
+            client.approve(&id);
+            client.execute(&id);
+        }
+        let id = client.propose(&recipient, &5_000_000, &hash(&env, 25));
+        client.approve(&id);
+        // Owner lowers daily cap to exactly what is already spent.
+        client.set_caps(&XLM, &20_000_000);
+        assert_eq!(
+            client.try_execute(&id),
+            Err(Ok(Error::PolicyDriftedDailyCapExceeded))
+        );
+    }
+
+    #[test]
+    fn cap_raised_after_approve_execute_still_ok() {
+        let (env, client, _o, _a, recipient, _t) = setup();
+        let id = client.propose(&recipient, &XLM, &hash(&env, 26));
+        client.approve(&id);
+        client.set_caps(&20_000_000, &50_000_000); // looser policy, still drift
+        client.execute(&id);
+        assert_eq!(client.get_intent(&id).status, Status::Executed);
+    }
+
+    #[test]
+    fn paused_before_approve_is_plain_paused_not_drift() {
+        let (env, client, _o, _a, recipient, _t) = setup();
+        let id = client.propose(&recipient, &5_000_000, &hash(&env, 27));
+        client.set_paused(&true);
+        client.approve(&id); // snapshot includes the paused version
+        assert_eq!(client.try_execute(&id), Err(Ok(Error::Paused)));
+    }
+
+    #[test]
     fn boundary_amounts_and_daily_cap() {
         let (env, client, _o, _a, recipient, _t) = setup();
-        let hash = BytesN::from_array(&env, &[4u8; 32]);
-        assert_eq!(client.try_propose(&recipient, &0, &hash), Err(Ok(Error::AmountInvalid)));
-        assert_eq!(client.try_propose(&recipient, &-1, &hash), Err(Ok(Error::AmountInvalid)));
-        // cap + 1 stroop
-        assert_eq!(client.try_propose(&recipient, &10_000_001, &hash), Err(Ok(Error::PerTxCapExceeded)));
-        // exact cap twice = 2.0 of 2.5 daily, third exact cap exceeds daily
+        assert_eq!(client.try_propose(&recipient, &0, &hash(&env, 4)), Err(Ok(Error::AmountInvalid)));
+        assert_eq!(client.try_propose(&recipient, &-1, &hash(&env, 4)), Err(Ok(Error::AmountInvalid)));
+        // cap + 1 stroop rejected, exact cap accepted
+        assert_eq!(client.try_propose(&recipient, &(XLM + 1), &hash(&env, 4)), Err(Ok(Error::PerTxCapExceeded)));
         for _ in 0..2 {
-            let id = client.propose(&recipient, &10_000_000, &hash);
+            let id = client.propose(&recipient, &XLM, &hash(&env, 4));
             client.approve(&id);
             client.execute(&id);
         }
         assert_eq!(client.spent_today(), 20_000_000);
-        assert_eq!(client.try_propose(&recipient, &10_000_000, &hash), Err(Ok(Error::DailyCapExceeded)));
-        // remaining 0.5 exactly fits
-        let id = client.propose(&recipient, &5_000_000, &hash);
+        assert_eq!(client.try_propose(&recipient, &XLM, &hash(&env, 4)), Err(Ok(Error::DailyCapExceeded)));
+        // remaining 0.5 exactly fits; 0.5 + 1 stroop does not
+        assert_eq!(client.try_propose(&recipient, &5_000_001, &hash(&env, 4)), Err(Ok(Error::DailyCapExceeded)));
+        let id = client.propose(&recipient, &5_000_000, &hash(&env, 4));
         client.approve(&id);
         client.execute(&id);
         assert_eq!(client.spent_today(), 25_000_000);
     }
 
     #[test]
+    fn daily_cap_resets_at_utc_day_boundary() {
+        let (env, client, _o, _a, recipient, _t) = setup();
+        for _ in 0..2 {
+            let id = client.propose(&recipient, &XLM, &hash(&env, 28));
+            client.approve(&id);
+            client.execute(&id);
+        }
+        let id = client.propose(&recipient, &5_000_000, &hash(&env, 28));
+        client.approve(&id);
+        client.execute(&id);
+        assert_eq!(client.spent_today(), 25_000_000);
+        assert_eq!(
+            client.try_propose(&recipient, &1, &hash(&env, 28)),
+            Err(Ok(Error::DailyCapExceeded))
+        );
+        // One second before UTC midnight: still the same day.
+        let day_start = (1_800_000_000u64 / 86_400) * 86_400;
+        env.ledger().set_timestamp(day_start + 86_399);
+        assert_eq!(client.spent_today(), 25_000_000);
+        // Exactly at the boundary: new UTC day, counter resets.
+        env.ledger().set_timestamp(day_start + 86_400);
+        assert_eq!(client.spent_today(), 0);
+        let id2 = client.propose(&recipient, &XLM, &hash(&env, 28));
+        client.approve(&id2);
+        client.execute(&id2);
+        assert_eq!(client.spent_today(), XLM);
+    }
+
+    #[test]
+    fn expiry_exact_ledger_ok_one_past_expired() {
+        let (env, client, _o, _a, recipient, _t) = setup();
+        let id = client.propose(&recipient, &5_000_000, &hash(&env, 29));
+        client.approve(&id);
+        env.ledger().set_sequence_number(1_000_000); // exactly expiry ledger
+        client.execute(&id);
+        let id2 = client.propose(&recipient, &5_000_000, &hash(&env, 29));
+        client.approve(&id2);
+        env.ledger().set_sequence_number(1_000_001); // one past
+        assert_eq!(client.try_execute(&id2), Err(Ok(Error::Expired)));
+        assert_eq!(
+            client.try_propose(&recipient, &5_000_000, &hash(&env, 29)),
+            Err(Ok(Error::Expired))
+        );
+    }
+
+    #[test]
     fn expiry_revoked_unknown_and_double_approve() {
         let (env, client, _o, _a, recipient, _t) = setup();
-        let hash = BytesN::from_array(&env, &[5u8; 32]);
         assert_eq!(client.try_execute(&999), Err(Ok(Error::IntentNotFound)));
-        let id = client.propose(&recipient, &5_000_000, &hash);
+        assert_eq!(client.try_approve(&999), Err(Ok(Error::IntentNotFound)));
+        assert_eq!(client.try_get_intent(&999), Err(Ok(Error::IntentNotFound)));
+        let id = client.propose(&recipient, &5_000_000, &hash(&env, 5));
         client.approve(&id);
         assert_eq!(client.try_approve(&id), Err(Ok(Error::IntentNotDraft)));
         client.revoke(&id);
         assert_eq!(client.try_execute(&id), Err(Ok(Error::IntentNotApproved)));
-        let id2 = client.propose(&recipient, &5_000_000, &hash);
-        client.approve(&id2);
-        env.ledger().set_sequence_number(1_000_001); // past expiry
-        assert_eq!(client.try_execute(&id2), Err(Ok(Error::Expired)));
+        assert_eq!(client.try_approve(&id), Err(Ok(Error::IntentNotDraft)));
+    }
+
+    #[test]
+    fn double_execute_pays_exactly_once() {
+        let (env, client, _o, _a, recipient, token_id) = setup();
+        let id = client.propose(&recipient, &XLM, &hash(&env, 30));
+        client.approve(&id);
+        client.execute(&id);
+        assert_eq!(client.try_execute(&id), Err(Ok(Error::AlreadyExecuted)));
+        assert_eq!(client.try_approve(&id), Err(Ok(Error::AlreadyExecuted)));
+        assert_eq!(client.try_revoke(&id), Err(Ok(Error::AlreadyExecuted)));
+        assert_eq!(token::Client::new(&env, &token_id).balance(&recipient), XLM);
     }
 
     #[test]
     fn unauthorized_caller_rejected() {
         let (env, client, _o, _a, recipient, _t) = setup();
-        let hash = BytesN::from_array(&env, &[6u8; 32]);
+        let id = client.propose(&recipient, &5_000_000, &hash(&env, 6));
         env.set_auths(&[]); // no signatures at all
-        assert!(client.try_propose(&recipient, &1_000_000, &hash).is_err());
+        assert!(client.try_propose(&recipient, &1_000_000, &hash(&env, 6)).is_err());
         assert!(client.try_set_paused(&true).is_err());
-        assert!(client.try_approve(&0).is_err());
+        assert!(client.try_set_caps(&XLM, &25_000_000).is_err());
+        assert!(client.try_set_recipient(&recipient, &false).is_err());
+        assert!(client.try_approve(&id).is_err());
+        assert!(client.try_revoke(&id).is_err());
+        assert!(client.try_execute(&id).is_err());
+    }
+
+    #[test]
+    fn approve_requires_owner_auth_execute_requires_agent_auth() {
+        let (env, client, owner, agent, recipient, _t) = setup();
+        let id = client.propose(&recipient, &5_000_000, &hash(&env, 31));
+        // Propose recorded the agent's auth, not the owner's.
+        let auths = env.auths();
+        assert!(auths.iter().any(|(addr, _)| *addr == agent));
+        client.approve(&id);
+        let auths = env.auths();
+        assert!(auths.iter().any(|(addr, _)| *addr == owner));
+        client.execute(&id);
+        let auths = env.auths();
+        assert!(auths.iter().any(|(addr, _)| *addr == agent));
+    }
+
+    #[test]
+    fn init_twice_and_invalid_caps_rejected() {
+        let (env, client, owner, agent, _r, token_id) = setup();
+        assert_eq!(
+            client.try_init(&owner, &agent, &token_id, &XLM, &25_000_000, &1_000_000),
+            Err(Ok(Error::AlreadyInitialized))
+        );
+        // Fresh contract: invalid cap combinations rejected at init.
+        let cid2 = env.register(SpendGuard, ());
+        let c2 = SpendGuardClient::new(&env, &cid2);
+        assert_eq!(
+            c2.try_init(&owner, &agent, &token_id, &0, &25_000_000, &1_000_000),
+            Err(Ok(Error::AmountInvalid))
+        );
+        assert_eq!(
+            c2.try_init(&owner, &agent, &token_id, &XLM, &(XLM - 1), &1_000_000),
+            Err(Ok(Error::AmountInvalid))
+        );
+        assert_eq!(c2.try_get_policy(), Err(Ok(Error::NotInitialized)));
+        assert_eq!(c2.policy_version(), 0);
+    }
+
+    #[test]
+    fn set_caps_invalid_values_rejected_and_version_unchanged() {
+        let (_env, client, _o, _a, _r, _t) = setup();
+        let v = client.policy_version();
+        assert_eq!(client.try_set_caps(&0, &25_000_000), Err(Ok(Error::AmountInvalid)));
+        assert_eq!(client.try_set_caps(&-5, &25_000_000), Err(Ok(Error::AmountInvalid)));
+        assert_eq!(client.try_set_caps(&XLM, &(XLM - 1)), Err(Ok(Error::AmountInvalid)));
+        assert_eq!(client.policy_version(), v);
+        assert_eq!(client.get_policy().per_tx_cap, XLM);
+    }
+
+    #[test]
+    fn multiple_intents_independent() {
+        let (env, client, _o, _a, recipient, token_id) = setup();
+        let id1 = client.propose(&recipient, &3_000_000, &hash(&env, 32));
+        let id2 = client.propose(&recipient, &4_000_000, &hash(&env, 33));
+        assert_ne!(id1, id2);
+        client.approve(&id2);
+        // Approving id2 does not approve id1.
+        assert_eq!(client.try_execute(&id1), Err(Ok(Error::IntentNotApproved)));
+        client.execute(&id2);
+        assert_eq!(token::Client::new(&env, &token_id).balance(&recipient), 4_000_000);
+        client.revoke(&id1);
+        assert_eq!(client.get_intent(&id1).status, Status::Revoked);
+    }
+
+    #[test]
+    fn get_policy_snapshot_reflects_state() {
+        let (env, client, _o, _a, recipient, _t) = setup();
+        let id = client.propose(&recipient, &5_000_000, &hash(&env, 34));
+        client.approve(&id);
+        client.execute(&id);
+        let p = client.get_policy();
+        assert_eq!(p.per_tx_cap, XLM);
+        assert_eq!(p.daily_cap, 25_000_000);
+        assert!(!p.paused);
+        assert_eq!(p.expiry_ledger, 1_000_000);
+        assert_eq!(p.spent_today, 5_000_000);
+        assert_eq!(p.version, client.policy_version());
+        assert!(client.is_allowed(&recipient));
+        assert!(!client.is_allowed(&Address::generate(&env)));
+    }
+
+    #[test]
+    fn policy_change_emits_event() {
+        let (env, client, _o, _a, _r, _t) = setup();
+        client.set_caps(&4_000_000, &25_000_000);
+        let events = env.events().all();
+        assert!(!events.events().is_empty());
     }
 }

@@ -1,66 +1,200 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>IntentLock — Policy-Recheck Escrow for AI agents on Stellar</title>
-<style>body{margin:0;font-family:system-ui;background:#07111f;color:#e8f2ff}main{max-width:760px;margin:auto;padding:24px 16px 48px}.card{background:#0d1d33;border:1px solid #234;border-radius:16px;padding:18px;margin:14px 0}.live{border-color:#14532d}.sim{border-color:#92400e}button{background:#ffd84d;border:0;border-radius:10px;padding:12px 16px;font-weight:700;margin:6px 6px 6px 0}button:disabled{opacity:.4}.ok{color:#5eead4}.warn{color:#fbbf24}code{word-break:break-all}input{width:100%;padding:12px;border-radius:10px;border:1px solid #345;background:#07111f;color:#fff;box-sizing:border-box;margin:4px 0 10px}a{color:#7dd3fc}.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:800}.bg{background:#14532d;color:#86efac}.bo{background:#92400e;color:#fcd34d}</style></head>
-<body><main><h1>IntentLock</h1><p><b>Policy-Recheck Escrow</b> for AI agents on Stellar. Agents propose. Owners approve the exact intent. Policy is re-checked at execution — if the cap dropped or pause flipped after approval, execute is rejected on-chain.</p>
-<div class="card live"><span class="badge bg">TESTNET LIVE</span> <b>On-chain proof</b>
-<p>Contract<br><code>CCFL7UD73B373TX7NKJQ7B66DQCQDBET4WWG3735TIO6TRZ5RK2735D6</code></p>
-<p>Execute tx (1 XLM)<br><a href="https://stellar.expert/explorer/testnet/tx/d757c9597ae300571885ca665a9049dfb210725deb17a824255fd91acac70f71">d757c9597ae30057…</a></p>
-<p class="ok">TOCTOU proof: approve 1 XLM → owner lowers cap to 0.4 → execute rejected #7 PerTxCapExceeded. Pause after approve → rejected #3. Execute-before-approve #11 · Replay #12.</p></div>
-<div class="card live"><span class="badge bg">LIVE TESTNET</span><h2>Wallet signing (Varial / Freighter)</h2>
-<p>Connect your Varial/Freighter wallet on <b>testnet</b>, then sign a real <code>approve</code> or <code>execute</code> XDR for an intent id. Owner wallet approves; agent wallet executes.</p>
-<label>Contract ID</label><input id="cid" value="CCFL7UD73B373TX7NKJQ7B66DQCQDBET4WWG3735TIO6TRZ5RK2735D6">
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui;background:#07111f;color:#e8f2ff}
+main{max-width:760px;margin:auto;padding:24px 16px 48px}
+.card{background:#0d1d33;border:1px solid #234;border-radius:16px;padding:18px;margin:14px 0;overflow:hidden}
+.live{border-color:#14532d}.sim{border-color:#92400e}.diff{border-color:#7f1d1d;background:#1c0f14}
+button{background:#ffd84d;border:0;border-radius:10px;padding:12px 16px;font-weight:700;margin:6px 6px 6px 0;cursor:pointer}
+button:disabled{opacity:.4;cursor:default}
+.ok{color:#5eead4}.warn{color:#fbbf24}.bad{color:#f87171}
+code{word-break:break-all;font-size:13px}
+input{width:100%;padding:12px;border-radius:10px;border:1px solid #345;background:#07111f;color:#fff;margin:4px 0 10px}
+a{color:#7dd3fc;word-break:break-all}
+.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:800;vertical-align:middle}
+.bg{background:#14532d;color:#86efac}.bo{background:#92400e;color:#fcd34d}.br{background:#7f1d1d;color:#fca5a5}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px 14px;margin:10px 0}
+.grid div{background:#07111f;border:1px solid #1e3a5f;border-radius:10px;padding:10px}
+.grid b{display:block;font-size:20px}.grid span{font-size:12px;color:#93b4d8;text-transform:uppercase;letter-spacing:.04em}
+table{width:100%;border-collapse:collapse;font-size:14px}td{padding:7px 4px;border-bottom:1px solid #1e3a5f;vertical-align:top}
+.diffrow{display:flex;gap:10px;flex-wrap:wrap;align-items:stretch;margin:10px 0}
+.diffbox{flex:1;min-width:140px;background:#07111f;border:1px solid #345;border-radius:10px;padding:12px}
+.diffbox b{font-size:18px}.arrow{align-self:center;font-size:22px;color:#f87171}
+.banner{background:#3a2a05;border:1px solid #92400e;border-radius:10px;padding:12px;margin:10px 0}
+small{color:#93b4d8}
+</style></head>
+<body><main>
+<h1>IntentLock</h1>
+<p><b>Policy-Recheck Escrow</b> for AI agents on Stellar. Agents propose. Owners approve the exact intent — approval snapshots the <b>policy version + cap</b>. Policy is re-checked at execution: if the cap dropped, allowlist was revoked, or pause flipped after approval, execute is rejected on-chain with a typed <code>PolicyDrifted*</code> error. Stale approvals cannot outrun a policy change.</p>
+
+<div class="card live"><span class="badge bg">TESTNET LIVE · READ-ONLY</span> <b>On-chain proof — no wallet needed</b>
+<p>Contract<br><code id="cidText">CB75GIKZHGS2NPLV5EUE57CIKGYY77FQXCWFDHES3JHEMJKO7SAQKWIW</code><br>
+<a href="https://stellar.expert/explorer/testnet/contract/CB75GIKZHGS2NPLV5EUE57CIKGYY77FQXCWFDHES3JHEMJKO7SAQKWIW">View on Stellar Expert</a></p>
+<div class="grid">
+<div><span>Policy version</span><b id="pVersion">…</b></div>
+<div><span>Status</span><b id="pPaused">…</b></div>
+<div><span>Per-tx cap</span><b id="pPerTx">…</b></div>
+<div><span>Daily cap</span><b id="pDaily">…</b></div>
+<div><span>Spent today</span><b id="pSpent">…</b></div>
+<div><span>Escrow balance</span><b id="pBalance">…</b></div>
+</div>
+<p id="liveState"><small>Reading live state from Soroban testnet RPC…</small></p>
+<table>
+<tr><td>Execute 1 XLM (real tx)</td><td><a href="https://stellar.expert/explorer/testnet/tx/cbe8c07b16d6d7c76360770d60c9ed608e1dd12aaf39ec63889d62f5a5dd59b9">cbe8c07b…</a></td></tr>
+<tr><td>Owner lowers cap after approval (real tx)</td><td><a href="https://stellar.expert/explorer/testnet/tx/27b68b8f90e3073031a910d0a65fa2f82321fb98d833e66d78af84b5bb91d02d">27b68b8f…</a></td></tr>
+<tr><td>Exact approve (real tx)</td><td><a href="https://stellar.expert/explorer/testnet/tx/d703acbbd6ef02ad89e145055856641df1209c7112b6f02808d19f5ce24c5700">d703acbb…</a></td></tr>
+<tr><td>Execute before approve</td><td class="bad">rejected #11 IntentNotApproved</td></tr>
+<tr><td>Cap lowered after approve</td><td class="bad">rejected #13 PolicyDriftedCapExceeded</td></tr>
+<tr><td>Allowlist revoked after approve</td><td class="bad">rejected #14 PolicyDriftedAllowlistRemoved</td></tr>
+<tr><td>Paused after approve</td><td class="bad">rejected #15 PolicyDriftedPaused</td></tr>
+<tr><td>Replay executed intent</td><td class="bad">rejected #12 AlreadyExecuted</td></tr>
+</table>
+<p><small>Rejections are proven by RPC simulation against the live contract — the error codes above are the contract's own <code>Error(Contract, #N)</code> responses, recorded in <code>evidence-testnet.json</code>. Successful steps have real tx hashes.</small></p>
+</div>
+
+<div class="card diff"><span class="badge br">POLICY DIFF</span> <b>Recorded TOCTOU proof (intent #0)</b>
+<div class="diffrow">
+<div class="diffbox"><span>Approved under</span><br><b>Policy v2</b><br>per-tx cap <b>1.0 XLM</b><br>status ACTIVE</div>
+<div class="arrow">→</div>
+<div class="diffbox"><span>Execute attempted under</span><br><b>Policy v3</b><br>per-tx cap <b>0.4 XLM</b> (Δ −0.6)<br>status ACTIVE</div>
+</div>
+<p class="bad"><b>BLOCKED: #13 PolicyDriftedCapExceeded</b> — the approved 1 XLM intent could not execute under the drifted policy. After the owner restored the cap and unpaused, the same intent executed exactly once.</p>
+<p id="liveDiff"><small>Live diff for intent #0 loads with the read-only state above.</small></p>
+</div>
+
+<div class="card live"><span class="badge bg">LIVE TESTNET</span><h2>Wallet signing (desktop)</h2>
+<div class="banner">Signing needs the <b>Varial / Freighter browser extension on desktop</b>, set to <b>testnet</b>. On a phone, use the read-only proof above and the simulated preview below — no dead buttons, nothing to install.</div>
+<p>Owner wallet signs <code>approve</code>; agent wallet signs <code>execute</code>. Rejections show the raw contract error code from RPC simulation, not hardcoded text.</p>
+<label>Contract ID</label><input id="cid" value="CB75GIKZHGS2NPLV5EUE57CIKGYY77FQXCWFDHES3JHEMJKO7SAQKWIW">
 <label>Intent ID</label><input id="iid" type="number" value="0">
 <button id="connect">Connect wallet</button>
 <button id="wapprove" disabled>Sign approve (owner)</button>
 <button id="wexecute" disabled>Sign execute (agent)</button>
 <p id="wlog">Wallet not connected.</p></div>
-<div class="card sim"><span class="badge bo">SIMULATED</span><h2>Try without wallet</h2><p>Browser simulation only. No wallet, no funds, nothing on-chain.</p>
-<label>Amount XLM (per-tx cap 1)</label><input id="amt" type="number" step="0.1" value="0.5">
+
+<div class="card sim"><span class="badge bo">SIMULATED · NO CHAIN TX</span><h2>Try without wallet</h2>
+<p>Browser simulation only. No wallet, no funds, nothing on-chain. Mirrors the contract's policy-version logic.</p>
+<label>Amount XLM (per-tx cap 1)</label><input id="amt" type="number" step="0.1" value="1">
 <p id="state">State: no intent</p>
+<div id="simDiff"></div>
 <button id="propose">Agent proposes draft</button><button id="approve" disabled>Owner approves exact intent</button><button id="lowercap" disabled>Owner lowers cap to 0.4</button><button id="execute" disabled>Agent executes</button>
 <p id="log"></p></div>
-<div class="card"><b>Policy enforced on-chain</b><ul><li>Draft = NOT PAID</li><li>Exact intent approval only</li><li>Policy re-check at execute (TOCTOU defense)</li><li>Per-tx + daily caps, recipient allowlist</li><li>Expiry + pause, replay rejected</li></ul>
-<p class="warn">Honest limits: custodial escrow (contract holds XLM), single owner/agent, native XLM only, testnet, unaudited.</p></div>
+
+<div class="card"><b>Policy enforced on-chain</b><ul>
+<li>Draft = NOT PAID, proposal moves no funds</li>
+<li>Exact intent approval only, with policy version + cap snapshot</li>
+<li>Policy re-check at execute; drift blocks with typed <code>PolicyDrifted*</code> errors (#13–#16)</li>
+<li>Per-tx + daily caps (UTC-day window), recipient allowlist</li>
+<li>Expiry + pause, replay rejected, 23 adversarial/boundary tests</li></ul>
+<p class="warn">Honest limits: custodial escrow (contract holds XLM, not a non-custodial <code>__check_auth</code> smart account), single owner/agent, native XLM only, testnet, unaudited, wallet signing is desktop-extension only.</p></div>
 </main>
 <script type="module">
 const $=id=>document.getElementById(id);
-// --- LIVE wallet signing ---
-let pub=null, sdk=null, freighter=null;
+const CONTRACT='CB75GIKZHGS2NPLV5EUE57CIKGYY77FQXCWFDHES3JHEMJKO7SAQKWIW';
+const READER='GDYHMG7YFOOV434H32OZ5Q3QONCITPH4O3QDCE2XNFEMEZCHKN7ZCEZW'; // funded testnet account, simulation source only
+const ERRORS={1:'AlreadyInitialized',2:'NotInitialized',3:'Paused',4:'Expired',5:'RecipientNotAllowed',6:'AmountInvalid',7:'PerTxCapExceeded',8:'DailyCapExceeded',9:'IntentNotFound',10:'IntentNotDraft',11:'IntentNotApproved',12:'AlreadyExecuted',13:'PolicyDriftedCapExceeded',14:'PolicyDriftedAllowlistRemoved',15:'PolicyDriftedPaused',16:'PolicyDriftedDailyCapExceeded'};
+const xlm=s=>(Number(BigInt(s))/1e7).toString()+' XLM';
+function decodeError(raw){
+  const m=String(raw).match(/Error\(Contract,\s*#(\d+)\)/);
+  if(m) return 'Contract error #'+m[1]+' '+(ERRORS[m[1]]||'Unknown')+' — raw RPC: '+String(raw).slice(0,160);
+  return String(raw).slice(0,240);
+}
+// --- READ-ONLY live state (default experience, works on phone) ---
+let sdk=null;
+async function loadSdk(){ if(!sdk) sdk=await import('https://esm.sh/@stellar/stellar-sdk@17'); return sdk; }
+async function readCall(fn,args=[]){
+  const s=await loadSdk();
+  const server=new s.rpc.Server('https://soroban-testnet.stellar.org');
+  const account=await server.getAccount(READER);
+  const tx=new s.TransactionBuilder(account,{fee:'1000000',networkPassphrase:s.Networks.TESTNET})
+    .addOperation(s.Operation.invokeContractFunction({contract:CONTRACT,function:fn,args}))
+    .setTimeout(60).build();
+  const sim=await server.simulateTransaction(tx);
+  if(s.rpc.Api.isSimulationError(sim)) throw new Error(decodeError(sim.error));
+  return s.scValToNative(sim.result.retval);
+}
+(async()=>{
+  try{
+    const [policy,balance,intent]=await Promise.all([
+      readCall('get_policy'), readCall('balance'),
+      readCall('get_intent',[(await loadSdk()).nativeToScVal(0n,{type:'u64'})])
+    ]);
+    $('pVersion').textContent='v'+policy.version;
+    $('pPaused').textContent=policy.paused?'PAUSED':'ACTIVE';
+    $('pPerTx').textContent=xlm(policy.per_tx_cap);
+    $('pDaily').textContent=xlm(policy.daily_cap);
+    $('pSpent').textContent=xlm(policy.spent_today);
+    $('pBalance').textContent=xlm(balance);
+    const status=Array.isArray(intent.status)?intent.status[0]:intent.status;
+    $('liveState').innerHTML='<span class="ok">Live from testnet RPC.</span> Intent #0: '+status+', amount '+xlm(intent.amount)+
+      ', approved under policy v'+intent.approved_policy_version+' (cap '+xlm(intent.approved_per_tx_cap)+').';
+    $('liveDiff').innerHTML='Live diff, intent #0: approved <b>v'+intent.approved_policy_version+' · cap '+xlm(intent.approved_per_tx_cap)+
+      '</b> → current <b>v'+policy.version+' · cap '+xlm(policy.per_tx_cap)+'</b>. '+
+      (Number(policy.version)!==Number(intent.approved_policy_version)
+        ? 'Policy drifted after approval; execute re-checks against v'+policy.version+'.'
+        : 'No drift since approval.');
+  }catch(e){
+    $('liveState').innerHTML='<span class="warn">Live read failed: '+e.message+'</span> Static proof table above still applies.';
+  }
+})();
+// --- LIVE wallet signing (desktop extension) ---
+let pub=null, freighter=null;
 $('connect').onclick=async()=>{
   try{
     $('wlog').textContent='Loading wallet SDK…';
     freighter=await import('https://esm.sh/@stellar/freighter-api@6');
-    sdk=await import('https://esm.sh/@stellar/stellar-sdk@17');
+    await loadSdk();
     const access=await freighter.requestAccess();
     if(access.error) throw new Error(access.error.message||access.error);
     pub=access.address;
     const net=await freighter.getNetworkDetails();
     $('wlog').innerHTML='Connected <code>'+pub+'</code> · network: '+(net.network||net.networkPassphrase||'unknown')+' (must be TESTNET)';
     $('wapprove').disabled=false; $('wexecute').disabled=false;
-  }catch(e){$('wlog').textContent='Connect failed: '+e.message+' — install Varial/Freighter and set testnet.'}
+  }catch(e){$('wlog').textContent='Connect failed: '+e.message+' — install Varial/Freighter on desktop and set testnet.'}
 };
 async function invoke(fn){
-  const server=new sdk.rpc.Server('https://soroban-testnet.stellar.org');
+  const s=await loadSdk();
+  const server=new s.rpc.Server('https://soroban-testnet.stellar.org');
   const account=await server.getAccount(pub);
-  const tx=new sdk.TransactionBuilder(account,{fee:'1000000',networkPassphrase:sdk.Networks.TESTNET})
-    .addOperation(sdk.Operation.invokeContractFunction({contract:$('cid').value.trim(),function:fn,args:[sdk.nativeToScVal(BigInt($('iid').value),{type:'u64'})]}))
+  const tx=new s.TransactionBuilder(account,{fee:'1000000',networkPassphrase:s.Networks.TESTNET})
+    .addOperation(s.Operation.invokeContractFunction({contract:$('cid').value.trim(),function:fn,args:[s.nativeToScVal(BigInt($('iid').value),{type:'u64'})]}))
     .setTimeout(120).build();
   const sim=await server.simulateTransaction(tx);
-  if(sdk.rpc.Api.isSimulationError(sim)) throw new Error('Simulation rejected: '+String(sim.error).slice(0,240));
-  const prepared=sdk.rpc.assembleTransaction(tx,sim).build();
-  const signed=await freighter.signTransaction(prepared.toXDR(),{networkPassphrase:sdk.Networks.TESTNET,address:pub});
+  if(s.rpc.Api.isSimulationError(sim)) throw new Error('Simulation rejected by contract: '+decodeError(sim.error));
+  const prepared=s.rpc.assembleTransaction(tx,sim).build();
+  const signed=await freighter.signTransaction(prepared.toXDR(),{networkPassphrase:s.Networks.TESTNET,address:pub});
   if(signed.error) throw new Error(signed.error.message||signed.error);
-  const sent=await server.sendTransaction(sdk.TransactionBuilder.fromXDR(signed.signedTxXdr,sdk.Networks.TESTNET));
+  const sent=await server.sendTransaction(s.TransactionBuilder.fromXDR(signed.signedTxXdr,s.Networks.TESTNET));
   $('wlog').innerHTML=fn+' sent: <a href="https://stellar.expert/explorer/testnet/tx/'+sent.hash+'">'+sent.hash+'</a> status '+sent.status;
 }
 $('wapprove').onclick=async()=>{try{await invoke('approve')}catch(e){$('wlog').textContent='Approve failed: '+e.message}};
 $('wexecute').onclick=async()=>{try{await invoke('execute')}catch(e){$('wlog').textContent='Execute failed: '+e.message}};
-// --- SIMULATED ---
-let s='none',cap=1;
-function show(m){$('state').textContent='State: '+s+' · per-tx cap '+cap+' XLM';$('log').textContent=m;$('approve').disabled=s!=='Draft NOT PAID';$('lowercap').disabled=s!=='Approved';$('execute').disabled=!['Draft NOT PAID','Approved','Executed'].includes(s)}
-$('propose').onclick=()=>{let a=parseFloat($('amt').value);cap=1;if(!(a>0&&a<=cap)){show('Rejected #7 PerTxCapExceeded');return}s='Draft NOT PAID';show('Intent proposed. No funds moved.')};
-$('approve').onclick=()=>{s='Approved';show('Owner approved exact intent.')};
-$('lowercap').onclick=()=>{cap=0.4;show('Owner lowered cap after approval. Now try execute — TOCTOU re-check must reject.')};
-$('execute').onclick=()=>{let a=parseFloat($('amt').value);if(s==='Draft NOT PAID'){show('Rejected #11 IntentNotApproved');return}if(s==='Executed'){show('Rejected #12 AlreadyExecuted — replay blocked');return}if(a>cap){show('Rejected #7 PerTxCapExceeded — policy changed after approval (TOCTOU)');return}s='Executed';show('Paid once.')};
+// --- SIMULATED (badged, no chain) ---
+let s='none',cap=1,version=2,approvedVersion=0,approvedCap=0;
+function simDiffHtml(){
+  if(!approvedVersion) return '';
+  return '<div class="diffrow"><div class="diffbox">Approved<br><b>Policy v'+approvedVersion+'</b><br>cap '+approvedCap+' XLM</div>'+
+    '<div class="arrow">→</div><div class="diffbox">Current<br><b>Policy v'+version+'</b><br>cap '+cap+' XLM</div></div>';
+}
+function show(m){
+  $('state').textContent='State: '+s+' · policy v'+version+' · per-tx cap '+cap+' XLM';
+  $('simDiff').innerHTML=simDiffHtml();
+  $('log').textContent=m;
+  $('approve').disabled=s!=='Draft NOT PAID';
+  $('lowercap').disabled=s!=='Approved'||cap===0.4;
+  $('execute').disabled=!['Draft NOT PAID','Approved','Executed'].includes(s);
+}
+$('propose').onclick=()=>{let a=parseFloat($('amt').value);cap=1;version=2;approvedVersion=0;approvedCap=0;
+  if(!(a>0&&a<=cap)){s='none';show('SIMULATED reject #7 PerTxCapExceeded');return}
+  s='Draft NOT PAID';show('Intent proposed under policy v2. No funds moved.')};
+$('approve').onclick=()=>{s='Approved';approvedVersion=version;approvedCap=cap;
+  show('Owner approved exact intent; snapshot policy v'+approvedVersion+', cap '+approvedCap+' XLM.')};
+$('lowercap').onclick=()=>{cap=0.4;version+=1;
+  show('Owner lowered cap after approval: policy v'+approvedVersion+' → v'+version+'. Try execute — drift must block.')};
+$('execute').onclick=()=>{let a=parseFloat($('amt').value);
+  if(s==='Draft NOT PAID'){show('SIMULATED reject #11 IntentNotApproved');return}
+  if(s==='Executed'){show('SIMULATED reject #12 AlreadyExecuted — replay blocked');return}
+  if(a>cap){show('SIMULATED reject #13 PolicyDriftedCapExceeded — approved v'+approvedVersion+' cap '+approvedCap+' XLM, current v'+version+' cap '+cap+' XLM');return}
+  s='Executed';show('Paid once.')};
 show('');
 </script></body></html>

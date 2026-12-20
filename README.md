@@ -1,72 +1,121 @@
 # IntentLock — Policy-Recheck Escrow
 
-Exact-approval payment guardrail for AI agents on Stellar (Soroban).
-Formerly sketched as "AgentSpendGuard"; renamed to avoid collision with
-existing projects of that name.
+Exact-approval payment guardrail for AI agents on Stellar (Soroban),
+with **policy-version binding**: approval snapshots the policy version
+and per-tx cap, and execution re-checks current policy. If policy
+drifted after approval and now blocks the payment, execute fails with
+a typed `PolicyDrifted*` error — an audit-ready diff, not a generic
+rejection.
 
-**The twist — TOCTOU defense:** approval is not a blank cheque. Policy
-(per-tx cap, daily cap, allowlist, expiry, pause) is re-checked *at
-execution time*. If the owner lowers the cap or pauses after approving,
-the agent's execute is rejected on-chain even though the intent was
-approved. Prompt injection can propose; it cannot approve, and it
-cannot outrun a policy change.
+> Approved under **Policy v2** (cap 1.0 XLM, ACTIVE) → execute attempted
+> under **Policy v3** (cap 0.4 XLM, Δ −0.6) → **BLOCKED:
+> #13 PolicyDriftedCapExceeded**. Proven on testnet below.
 
-Flow: agent `propose` (Draft, NOT PAID) -> owner `approve` exact
-intent id -> agent `execute` once. Replay rejected. Owner can
-`revoke`, `set_paused`, `set_caps`, `set_recipient` anytime.
+**The problem:** prompt injection (or a compromised agent) can propose
+payments, and a human approval can go stale — the owner tightens policy
+*after* approving, but a naive approval queue still pays out under the
+old rules. IntentLock closes that TOCTOU gap on-chain.
+
+Flow: agent `propose` (Draft, NOT PAID) -> owner `approve` exact intent
+id (snapshots `policy_version` + cap) -> agent `execute` once, policy
+re-checked at execution. Replay rejected. Owner can `revoke`,
+`set_paused`, `set_caps`, `set_recipient` anytime; every real policy
+change bumps `policy_version` (no-op writes do not) and emits a
+`PolicyChanged` event.
 
 ## Testnet proof (20 Dec 2026)
 
-- Contract: `CCFL7UD73B373TX7NKJQ7B66DQCQDBET4WWG3735TIO6TRZ5RK2735D6`
-- Propose 1 XLM draft, execute-before-approve rejected **#11**
-- Owner exact approve tx: `0f1267a973a0e5d14be1cf7474b2adb724c17169dbfbf03ec7e6ef0af7c1db6b`
-- **TOCTOU:** owner lowers cap 1 -> 0.4 XLM after approval
-  (tx `c9b285ded598e22265296503361d0cdf08daff5ca75d589fd8e2f0b8344cad01`), execute rejected **#7 PerTxCapExceeded**
-- Pause after approve, execute rejected **#3 Paused**
-- Unpause, execute once tx: `d757c9597ae300571885ca665a9049dfb210725deb17a824255fd91acac70f71` (1 XLM escrow -> recipient)
-- Replay rejected **#12 AlreadyExecuted**
-- Explorer: https://stellar.expert/explorer/testnet/contract/CCFL7UD73B373TX7NKJQ7B66DQCQDBET4WWG3735TIO6TRZ5RK2735D6
-- Full evidence: `evidence-testnet.json`
+Contract: [`CB75GIKZHGS2NPLV5EUE57CIKGYY77FQXCWFDHES3JHEMJKO7SAQKWIW`](https://stellar.expert/explorer/testnet/contract/CB75GIKZHGS2NPLV5EUE57CIKGYY77FQXCWFDHES3JHEMJKO7SAQKWIW)
 
-Rejected executions are proven by RPC simulation against the live
-contract (simulation error = contract error code); successful steps
-have real tx hashes above.
+| Step | Evidence |
+|---|---|
+| Agent proposes 1 XLM draft (NOT PAID) | intent #0, escrow funded 100 XLM |
+| Execute before approval | rejected **#11 IntentNotApproved** |
+| Owner exact-approves (snapshot: policy v2, cap 1.0 XLM) | [tx d703acbb…](https://stellar.expert/explorer/testnet/tx/d703acbbd6ef02ad89e145055856641df1209c7112b6f02808d19f5ce24c5700) |
+| Owner lowers cap 1.0 → 0.4 XLM after approval (policy v3) | [tx 27b68b8f…](https://stellar.expert/explorer/testnet/tx/27b68b8f90e3073031a910d0a65fa2f82321fb98d833e66d78af84b5bb91d02d) |
+| Execute approved intent under drifted policy | rejected **#13 PolicyDriftedCapExceeded** |
+| Pause after approval (policy v5) | execute rejected **#15 PolicyDriftedPaused** |
+| Unpause, execute exactly once (1 XLM escrow → recipient) | [tx cbe8c07b…](https://stellar.expert/explorer/testnet/tx/cbe8c07b16d6d7c76360770d60c9ed608e1dd12aaf39ec63889d62f5a5dd59b9) |
+| Replay same intent | rejected **#12 AlreadyExecuted** |
+| Second intent: allowlist revoked after approval | execute rejected **#14 PolicyDriftedAllowlistRemoved** |
+| Allowlist restored, execute 0.5 XLM | [tx d45d6598…](https://stellar.expert/explorer/testnet/tx/d45d6598f5147d066511b9772431566bd264403661fdc6e21ba6191643d170db) |
+
+Rejections are proven by RPC simulation against the live contract —
+the codes are the contract's own `Error(Contract, #N)` responses,
+recorded verbatim in [`evidence-testnet.json`](evidence-testnet.json)
+with the policy snapshots before/after each change. Successful steps
+have real tx hashes. Reproduce the whole sequence with
+`node scripts/deploy-testnet.mjs` (deploys a fresh instance).
+
+Typed drift errors: `#13 PolicyDriftedCapExceeded`,
+`#14 PolicyDriftedAllowlistRemoved`, `#15 PolicyDriftedPaused`,
+`#16 PolicyDriftedDailyCapExceeded`. Non-drift failures keep their
+plain codes (`#3 Paused`, `#7 PerTxCapExceeded`, …), so a UI can tell
+"policy changed under this approval" apart from "never valid".
+Events: `IntentDraft`, `IntentApproved` (with snapshot),
+`IntentExecuted`, `PolicyChanged`, `PolicyDriftBlocked` (emitted
+before the typed error; visible in simulation diagnostics — a failed
+tx does not persist events, so the error code + on-chain snapshots
+are the durable audit trail).
 
 ## Tests
 
-`cargo test` — 7/7: draft/approve/execute/replay, caps+allowlist+pause,
-TOCTOU cap-lowered-after-approve, TOCTOU pause/allowlist-removal,
-boundary amounts (0, negative, cap+1 stroop, exact cap, daily cap
-exact-fill), expiry/revoked/unknown/double-approve, unauthorized caller.
+`cargo test` — **23/23**:
+
+- draft NOT PAID (balances unchanged), approve → execute once, replay
+- policy version starts at 1, bumps only on real change (no-op writes)
+- approval snapshots version + cap
+- TOCTOU typed drift: cap lowered, pause, allowlist revoked, daily
+  cap lowered — all after approval; cap *raised* after approval still
+  executes; paused *before* approval is plain `#3`, not drift
+- boundaries: 0 / negative / cap+1 stroop / exact cap / daily
+  exact-fill / remaining+1 stroop
+- daily cap UTC-day rollover (23:59:59 same day vs exact boundary)
+- expiry exact ledger OK, one past expired
+- double-approve / double-execute / revoke-after-execute
+- unauthorized callers (no auth), owner-vs-agent auth separation
+- init twice, invalid caps at init and `set_caps` (version unchanged)
+- multiple intents independent, `get_policy` snapshot, policy event
 
 ## Run
 
 ```bash
 rustup target add wasm32v1-none
 cargo test
-stellar contract build
+cargo build --target wasm32v1-none --release -p spend-guard
 npm install
 node scripts/deploy-testnet.mjs   # throwaway testnet identities via stellar keys
 ```
 
-UI: `docs/index.html` — LIVE TESTNET panel wires Varial/Freighter
-wallet signing (connect, sign approve/execute XDR, submit to Soroban
-RPC); SIMULATED panel is clearly badged and touches no chain.
+UI: `docs/index.html` (GitHub Pages). Default view is **read-only
+on-chain proof** — live policy version/caps/spent/escrow balance and
+the intent #0 policy diff pulled from Soroban testnet RPC, no wallet
+needed, phone-friendly. Wallet signing (Varial/Freighter) is a
+desktop-extension flow and is labelled as such; rejections display
+the raw contract error code from RPC simulation. The try-without-
+wallet panel is badged **SIMULATED · NO CHAIN TX** and mirrors the
+policy-version logic locally.
 
-## Honest limitations
+## Known limitations
 
 - **Custodial escrow**: the contract holds XLM; this is not a
   non-custodial `__check_auth` smart account. Trade-off: simple,
-  auditable policy re-check; risk: contract bug = escrow at risk.
-- Testnet only, unaudited, native XLM (SAC) only.
+  auditable policy re-check with version binding; risk: contract bug
+  = escrow at risk. Testnet only, unaudited.
+- Native XLM (SAC) only; no USDC/multi-token yet.
 - Single owner / single agent; no multisig or delegation yet.
-- Human approval per intent by design (anti-injection), so this is a
+- Human approval per intent by design (anti-injection): this is a
   two-step approval escrow, not an autonomous spending firewall.
 - Daily window is UTC-day based on ledger timestamp.
+- Wallet signing needs a desktop browser extension; phones get the
+  read-only proof + simulated preview.
+- Drift-blocked events do not persist on a failed tx (Soroban rolls
+  back); the typed error code plus approval/current snapshots are
+  the audit trail.
 
 ## Layout
 
-- `contracts/spend-guard/src/lib.rs` — Soroban contract + tests
-- `scripts/deploy-testnet.mjs` — deploy + TOCTOU end-to-end proof
-- `evidence-testnet.json` — recorded testnet evidence
-- `docs/index.html` — demo UI (live wallet + badged simulation)
+- `contracts/spend-guard/src/lib.rs` — Soroban contract + 23 tests
+- `scripts/deploy-testnet.mjs` — deploy + policy-drift proof sequence
+- `evidence-testnet.json` — recorded testnet evidence (txs, codes, snapshots)
+- `docs/index.html` — demo UI (read-only proof, wallet signing, badged simulation)
