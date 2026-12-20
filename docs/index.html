@@ -65,6 +65,7 @@ small{color:#93b4d8}
 <div class="card live"><span class="badge bg">LIVE TESTNET</span><h2>Wallet signing (desktop)</h2>
 <div class="banner">Signing needs the <b>Varial / Freighter browser extension on desktop</b>, set to <b>testnet</b>. On a phone, use the read-only proof above and the simulated preview below — no dead buttons, nothing to install.</div>
 <p>Owner wallet signs <code>approve</code>; agent wallet signs <code>execute</code>. Rejections show the raw contract error code from RPC simulation, not hardcoded text.</p>
+<p class="warn"><b>Role binding:</b> this deployed proof contract's owner/agent are throwaway testnet script keys (see <code>evidence-testnet.json</code>), so a personal wallet will be rejected by <code>require_auth</code> on approve/execute here. A wallet-popup proof needs a fresh contract initialized with your wallet as owner (and agent, or a second account as agent), funded escrow, and a proposed intent — this page does not deploy/init/fund. Connect below still verifies extension, network, and role match honestly.</p>
 <label>Contract ID</label><input id="cid" value="CB75GIKZHGS2NPLV5EUE57CIKGYY77FQXCWFDHES3JHEMJKO7SAQKWIW">
 <label>Intent ID</label><input id="iid" type="number" value="0">
 <button id="connect">Connect wallet</button>
@@ -101,7 +102,10 @@ function decodeError(raw){
 }
 // --- READ-ONLY live state (default experience, works on phone) ---
 let sdk=null;
-async function loadSdk(){ if(!sdk) sdk=await import('https://esm.sh/@stellar/stellar-sdk@17'); return sdk; }
+const withTimeout=(pr,ms,label)=>Promise.race([pr,new Promise((_,rej)=>setTimeout(()=>rej(new Error(label+' timed out after '+ms/1000+'s (CDN/extension hang)')),ms))]);
+async function importAny(urls,label){let last;for(const u of urls){try{return await withTimeout(import(u),8000,label+' via '+u)}catch(e){last=e}}throw last}
+async function loadSdk(){ if(!sdk) sdk=await importAny(['https://esm.sh/@stellar/stellar-sdk@17','https://cdn.jsdelivr.net/npm/@stellar/stellar-sdk@17/+esm'],'Stellar SDK load'); return sdk; }
+const errMsg=e=>!e?'unknown error':(typeof e==='string'?e:(e.message||JSON.stringify(e)));
 async function readCall(fn,args=[]){
   const s=await loadSdk();
   const server=new s.rpc.Server('https://soroban-testnet.stellar.org');
@@ -139,23 +143,35 @@ async function readCall(fn,args=[]){
 })();
 // --- LIVE wallet signing (desktop extension) ---
 let pub=null, freighter=null;
+const KNOWN_ROLES={owner:'GDYHMG7YFOOV434H32OZ5Q3QONCITPH4O3QDCE2XNFEMEZCHKN7ZCEZW',agent:'GCDYOY3YKOX65LDGANINYKFXLTGIFXEA3CEF4SH6RM65MM4XRENCJRK7'};
 $('connect').onclick=async()=>{
   try{
     $('wlog').textContent='Loading wallet SDK…';
-    freighter=await import('https://esm.sh/@stellar/freighter-api@6');
+    freighter=await importAny(['https://esm.sh/@stellar/freighter-api@6','https://cdn.jsdelivr.net/npm/@stellar/freighter-api@6/+esm'],'Freighter API load');
     await loadSdk();
-    const access=await freighter.requestAccess();
-    if(access.error) throw new Error(access.error.message||access.error);
+    if(freighter.isConnected){
+      const c=await withTimeout(freighter.isConnected(),5000,'Extension detection');
+      if(c&&c.error) throw new Error(errMsg(c.error));
+      if(c&&c.isConnected===false) throw new Error('Varial/Freighter extension not detected. Desktop Chrome/Firefox + extension required; phone browsers cannot inject it.');
+    }
+    const access=await withTimeout(freighter.requestAccess(),30000,'Wallet access popup');
+    if(access.error) throw new Error(errMsg(access.error));
     pub=access.address;
-    const net=await freighter.getNetworkDetails();
-    $('wlog').innerHTML='Connected <code>'+pub+'</code> · network: '+(net.network||net.networkPassphrase||'unknown')+' (must be TESTNET)';
-    $('wapprove').disabled=false; $('wexecute').disabled=false;
-  }catch(e){$('wlog').textContent='Connect failed: '+e.message+' — install Varial/Freighter on desktop and set testnet.'}
+    if(!pub) throw new Error('Wallet returned no address (locked or access declined).');
+    const net=await withTimeout(freighter.getNetworkDetails(),5000,'Network check');
+    if(net&&net.error) throw new Error(errMsg(net.error));
+    const s=await loadSdk();
+    const isTestnet=net&&(net.networkPassphrase===s.Networks.TESTNET||/test/i.test(net.network||''));
+    const isDefault=$('cid').value.trim()===CONTRACT;
+    const role=isDefault?(pub===KNOWN_ROLES.owner?'matches OWNER':pub===KNOWN_ROLES.agent?'matches AGENT':'matches NEITHER owner nor agent of this proof contract — approve/execute will fail require_auth'):'custom contract, role unknown';
+    $('wlog').innerHTML='Connected <code>'+pub+'</code> · network: '+((net&&(net.network||net.networkPassphrase))||'unknown')+(isTestnet?' ✓ TESTNET':' — <b>NOT testnet: switch extension network to Testnet, signing disabled</b>')+'<br>Role: '+role;
+    $('wapprove').disabled=!isTestnet; $('wexecute').disabled=!isTestnet;
+  }catch(e){$('wlog').textContent='Connect failed: '+errMsg(e)+' — desktop Varial/Freighter, unlocked, testnet.'}
 };
 async function invoke(fn){
   const s=await loadSdk();
   const server=new s.rpc.Server('https://soroban-testnet.stellar.org');
-  const account=await server.getAccount(pub);
+  let account; try{account=await server.getAccount(pub)}catch(e){throw new Error('Account not found on testnet (unfunded). Fund it via Friendbot first: https://friendbot.stellar.org/?addr='+pub)}
   const tx=new s.TransactionBuilder(account,{fee:'1000000',networkPassphrase:s.Networks.TESTNET})
     .addOperation(s.Operation.invokeContractFunction({contract:$('cid').value.trim(),function:fn,args:[s.nativeToScVal(BigInt($('iid').value),{type:'u64'})]}))
     .setTimeout(120).build();
@@ -163,9 +179,15 @@ async function invoke(fn){
   if(s.rpc.Api.isSimulationError(sim)) throw new Error('Simulation rejected by contract: '+decodeError(sim.error));
   const prepared=s.rpc.assembleTransaction(tx,sim).build();
   const signed=await freighter.signTransaction(prepared.toXDR(),{networkPassphrase:s.Networks.TESTNET,address:pub});
-  if(signed.error) throw new Error(signed.error.message||signed.error);
+  if(signed.error) throw new Error(errMsg(signed.error));
+  if(!signed.signedTxXdr) throw new Error('Wallet returned no signed XDR (declined in popup?).');
   const sent=await server.sendTransaction(s.TransactionBuilder.fromXDR(signed.signedTxXdr,s.Networks.TESTNET));
-  $('wlog').innerHTML=fn+' sent: <a href="https://stellar.expert/explorer/testnet/tx/'+sent.hash+'">'+sent.hash+'</a> status '+sent.status;
+  if(sent.status==='ERROR') throw new Error('RPC rejected tx: '+JSON.stringify(sent.errorResult||sent).slice(0,240));
+  $('wlog').innerHTML=fn+' sent: <a href="https://stellar.expert/explorer/testnet/tx/'+sent.hash+'">'+sent.hash+'</a> status '+sent.status+' — polling…';
+  for(let i=0;i<15;i++){await new Promise(r=>setTimeout(r,2000));const got=await server.getTransaction(sent.hash);
+    if(got.status==='SUCCESS'){$('wlog').innerHTML=fn+' <b>SUCCESS</b>: <a href="https://stellar.expert/explorer/testnet/tx/'+sent.hash+'">'+sent.hash+'</a>';return}
+    if(got.status==='FAILED') throw new Error(fn+' tx FAILED on-chain: '+sent.hash);}
+  $('wlog').innerHTML=fn+' sent, still pending after 30s: <a href="https://stellar.expert/explorer/testnet/tx/'+sent.hash+'">'+sent.hash+'</a>';
 }
 $('wapprove').onclick=async()=>{try{await invoke('approve')}catch(e){$('wlog').textContent='Approve failed: '+e.message}};
 $('wexecute').onclick=async()=>{try{await invoke('execute')}catch(e){$('wlog').textContent='Execute failed: '+e.message}};

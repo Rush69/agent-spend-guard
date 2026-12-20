@@ -1,5 +1,7 @@
 # IntentLock — Policy-Recheck Escrow
 
+> Repo/crate slug retained from initial draft (`agent-spend-guard` / `spend-guard`); product name is **IntentLock**.
+
 **Live app:** https://rush69.github.io/agent-spend-guard/ — read-only
 on-chain proof by default (phone-friendly, no wallet needed); wallet
 signing is a desktop Varial/Freighter extension flow.
@@ -50,6 +52,10 @@ recorded verbatim in [`evidence-testnet.json`](evidence-testnet.json)
 with the policy snapshots before/after each change. Successful steps
 have real tx hashes. Reproduce the whole sequence with
 `node scripts/deploy-testnet.mjs` (deploys a fresh instance).
+
+Policy-version binding is an **audit snapshot, not automatic cancellation**: if the cap is *raised* after approval, execute still succeeds because current policy is satisfied (proven by `cap_raised_after_approve_execute_still_ok`). Only drift that makes the approved intent violate current policy blocks, with a typed error.
+
+Wallet-popup note: the deployed proof contract's owner/agent are throwaway testnet script keys, so a personal Varial/Freighter wallet cannot approve/execute on it (`require_auth`). A popup proof needs a fresh contract initialized with the user's wallet as owner/agent, funded escrow, and a proposed intent. The UI now diagnoses extension presence, testnet network, role match, unfunded accounts, and polls tx status — but no wallet-popup proof is claimed yet.
 
 Typed drift errors: `#13 PolicyDriftedCapExceeded`,
 `#14 PolicyDriftedAllowlistRemoved`, `#15 PolicyDriftedPaused`,
