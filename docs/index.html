@@ -48,10 +48,11 @@ small{color:#93b4d8}
 <tr><td>6. Cap restored, then paused after approval</td><td class="bad">rejected #15 PolicyDriftedPaused</td></tr>
 <tr><td>7. Unpaused, execute 1 XLM exactly once (real tx)</td><td><a href="https://stellar.expert/explorer/testnet/tx/076ea36bfe208c0d1c11eea1db874152e37c82406ef51e35f574676165dd57f3">076ea36b…</a></td></tr>
 <tr><td>8. Replay executed intent</td><td class="bad">rejected #12 AlreadyExecuted</td></tr>
-<tr><td>9. Second intent: allowlist revoked after approval</td><td class="bad">rejected #14 PolicyDriftedAllowlistRemoved</td></tr>
-<tr><td>10. Approve while cap already below amount</td><td class="bad">rejected #7 PerTxCapExceeded (approve re-checks policy)</td></tr>
-<tr><td>11. Daily cap lowered 2.5 → 1.0 after approval (intent #2, spent 1.5 + 1.0)</td><td class="bad">rejected #16 PolicyDriftedDailyCapExceeded</td> <a href="https://stellar.expert/explorer/testnet/tx/c47dc20d31186e18f8be4004557d264e448916abac3bb691bd9a72df69822c6b">lower tx c47dc20d…</a></tr>
-<tr><td>12. Owner withdraw 1 XLM (recovery)</td><td><a href="https://stellar.expert/explorer/testnet/tx/299f8b0e35ee8fee7ee97605c3ce81b5526d02eb49681e81ed98a389c9b64d45">299f8b0e…</a></td></tr>
+<tr><td>9. Intent #1 (0.5 XLM): allowlist revoked after approval</td><td class="bad">rejected #14 PolicyDriftedAllowlistRemoved</td></tr>
+<tr><td>10. Allowlist restored, execute intent #1 0.5 XLM (real tx; spent today now 1.0 + 0.5 = 1.5 XLM)</td><td><a href="https://stellar.expert/explorer/testnet/tx/926585e0fa34106848a0cd58addecd5bbfaf3ae04fa1759ff30a2375f8a2d8a8">926585e0…</a></td></tr>
+<tr><td>11. Approve a fresh intent while per-tx cap is already below its amount</td><td class="bad">rejected #7 PerTxCapExceeded (approve re-checks policy; cap restored after)</td></tr>
+<tr><td>12. Daily cap lowered 2.5 → 1.0 after approval (intent #2, spent 1.5 + 1.0)</td><td class="bad">rejected #16 PolicyDriftedDailyCapExceeded · <a href="https://stellar.expert/explorer/testnet/tx/c47dc20d31186e18f8be4004557d264e448916abac3bb691bd9a72df69822c6b">lower tx c47dc20d…</a></td></tr>
+<tr><td>13. Owner withdraw 1 XLM (recovery; escrow 97.5 XLM after)</td><td><a href="https://stellar.expert/explorer/testnet/tx/299f8b0e35ee8fee7ee97605c3ce81b5526d02eb49681e81ed98a389c9b64d45">299f8b0e…</a></td></tr>
 </table>
 <p><small>Rejections are proven by RPC simulation against the live contract — the error codes above are the contract's own <code>Error(Contract, #N)</code> responses, recorded in <a href="https://github.com/Rush69/agent-spend-guard/blob/main/evidence-testnet.json">evidence-testnet.json</a> (<a href="https://github.com/Rush69/agent-spend-guard">GitHub repo</a>). Successful steps have real tx hashes.</small></p>
 </div>
@@ -68,7 +69,7 @@ small{color:#93b4d8}
 
 <div class="card live"><span class="badge bg">LIVE TESTNET</span><h2>Wallet signing (desktop)</h2>
 <div class="banner">Signing needs the <b>Varial / Freighter browser extension on desktop</b>, set to <b>testnet</b>. On a phone, use the read-only proof above and the simulated preview below — no dead buttons, nothing to install.</div>
-<p>New intents are proposed by the agent via CLI (<code>node scripts/deploy-testnet.mjs</code> / contract <code>propose</code> call) — this panel signs the human steps. Owner wallet signs <code>approve</code>; agent wallet signs <code>execute</code>. Rejections show the raw contract error code from RPC simulation, not hardcoded text.</p>
+<p>New intents are proposed by the agent via CLI — <code>stellar contract invoke … propose</code> against the running contract (<code>scripts/deploy-wallet-proof.mjs</code> deploys a <i>fresh</i> wallet-proof contract with a seeded Draft #0; it does not propose into this one). This panel signs the human steps: owner wallet signs <code>approve</code>, agent wallet signs <code>execute</code>. On <code>CBAKBDSV…7XQLV</code>, intent #0 is already approved + executed — re-running returns an already-approved / #12 AlreadyExecuted error; propose a new intent first. Rejections show the raw contract error code from RPC simulation, not hardcoded text.</p>
 <p class="ok"><b>Fresh wallet-proof contract ready:</b> <code>CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV</code> — owner = agent = recipient = <code>GCE7PRSYMYAOKYJPO7GTQZQ3S6UZPI4XXZBM6FQX23NOJMLKP5IMNS3P</code>, escrow funded <b>10 XLM</b>, policy v2 (per-tx cap 1 XLM), intent <b>#0 0.5 XLM approved + executed via wallet popup</b> (recorded deployment). <a href="https://stellar.expert/explorer/testnet/contract/CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV">View on Stellar Expert</a>. Steps: Connect wallet (testnet) → Sign approve → Sign execute. The recorded TOCTOU proof above stays on its own contract.</p>
 <label>Contract ID</label><input id="cid" value="CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV">
 <label>Intent ID</label><input id="iid" type="number" value="0">
@@ -91,7 +92,7 @@ small{color:#93b4d8}
 <li>Policy re-check at execute; drift blocks with typed <code>PolicyDrifted*</code> errors (#13–#16)</li>
 <li>Per-tx + daily caps (UTC-day window), recipient allowlist</li>
 <li>Expiry + pause, replay rejected, 30 adversarial/boundary tests</li>
-<li>Approve re-checks current policy in full — paused (#3), expired (#4), allowlist (#5), per-tx cap (#7, proven above), daily cap (#8) — not just the per-tx cap; owner <code>withdraw</code>/<code>sweep</code>/<code>set_expiry</code> recovery — prevents lockup from stale/unexecuted intents while the owner key is accessible (single owner: a lost owner key still locks escrow; no multisig/dead-man switch yet). Note: owner can also withdraw escrow backing an Approved intent, so “approved = guaranteed paid” depends on the owner</li>
+<li>Approve re-checks current policy in full — paused (#3), expired (#4), allowlist (#5), per-tx cap (#7), daily cap (#8); proven on testnet: #7 (step 11), drift #13–#16, withdraw (step 13); covered by unit tests (<code>cargo test</code> 30/30): <code>sweep</code>, <code>set_expiry</code>, approve #3/#4/#5/#8. Owner <code>withdraw</code>/<code>sweep</code>/<code>set_expiry</code> recovery — prevents lockup from stale/unexecuted intents while the owner key is accessible (single owner: a lost owner key still locks escrow; no multisig/dead-man switch yet). Note: owner can also withdraw escrow backing an Approved intent, so “approved = guaranteed paid” depends on the owner</li>
 <li>Storage TTL extended on every state-changing call (instance + persistent)</li></ul>
 <p class="warn">Honest limits: custodial escrow (contract holds XLM, not a non-custodial <code>__check_auth</code> smart account), single owner/agent, native XLM only, testnet, unaudited, wallet signing is desktop-extension only.</p></div>
 </main>

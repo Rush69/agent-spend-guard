@@ -34,7 +34,7 @@ owner key still locks escrow; no multisig/dead-man switch yet).
 Trade-off: owner can withdraw escrow backing an Approved intent,
 so “approved = guaranteed paid” depends on the owner. Every
 state-changing entry point extends instance + touched persistent
-storage TTL (`extend_ttl`, threshold 50k / extend-to 250k ledgers). every real policy
+storage TTL (`extend_ttl`, threshold 50k / extend-to 250k ledgers). Every real policy
 change bumps `policy_version` (no-op writes do not) and emits a
 `PolicyChanged` event.
 
@@ -60,8 +60,8 @@ Contract: [`CCLPUEJJLXTDZ4T6INMG5Z262QHRHUSB4UCGAV6I2SGPOPQGRICQIDAT`](https://s
 | Pause after approval (policy v5) | execute rejected **#15 PolicyDriftedPaused** |
 | Unpause, execute exactly once (1 XLM escrow → recipient) | [tx 076ea36b…](https://stellar.expert/explorer/testnet/tx/076ea36bfe208c0d1c11eea1db874152e37c82406ef51e35f574676165dd57f3) |
 | Replay same intent | rejected **#12 AlreadyExecuted** |
-| Second intent: allowlist revoked after approval | execute rejected **#14 PolicyDriftedAllowlistRemoved** |
-| Allowlist restored, execute 0.5 XLM | [tx 926585e0…](https://stellar.expert/explorer/testnet/tx/926585e0fa34106848a0cd58addecd5bbfaf3ae04fa1759ff30a2375f8a2d8a8) |
+| Intent #1 (0.5 XLM): allowlist revoked after approval | execute rejected **#14 PolicyDriftedAllowlistRemoved** |
+| Allowlist restored, execute intent #1 0.5 XLM (spent today 1.0 + 0.5 = 1.5 XLM) | [tx 926585e0…](https://stellar.expert/explorer/testnet/tx/926585e0fa34106848a0cd58addecd5bbfaf3ae04fa1759ff30a2375f8a2d8a8) |
 | Approve intent while cap already lowered below amount | rejected **#7 PerTxCapExceeded** (approve re-checks policy) |
 | Daily cap lowered 2.5 → 1.0 XLM after approval (intent #2; spent 1.5 + approved 1.0) | execute rejected **#16 PolicyDriftedDailyCapExceeded** ([lower tx c47dc20d…](https://stellar.expert/explorer/testnet/tx/c47dc20d31186e18f8be4004557d264e448916abac3bb691bd9a72df69822c6b); daily cap restored, intent left Approved) |
 | Owner withdraw 1 XLM (recovery path) | [tx 299f8b0e…](https://stellar.expert/explorer/testnet/tx/299f8b0e35ee8fee7ee97605c3ce81b5526d02eb49681e81ed98a389c9b64d45), escrow 97.5 XLM after |
@@ -96,8 +96,18 @@ Evidence: [`evidence-wallet-proof.json`](evidence-wallet-proof.json),
 reproduce with `node scripts/deploy-wallet-proof.mjs <G... address>`.
 
 Approve re-checks current policy in full — paused `#3`, expired
-`#4`, allowlist `#5`, per-tx cap `#7` (proven above), daily cap
-`#8` — with plain codes, since no approval snapshot exists yet.
+`#4`, allowlist `#5`, per-tx cap `#7`, daily cap `#8` — with plain
+codes, since no approval snapshot exists yet.
+
+**Proven on testnet vs unit tests:** proven on testnet — drift
+`#13`–`#16`, approve-under-violated-policy `#7`, replay `#12`,
+execute-before-approve `#11`, owner `withdraw` (tx above).
+Covered by unit tests (`cargo test` 30/30), not yet exercised on
+testnet — `sweep()`, `set_expiry`, and approve re-checks
+`#3`/`#4`/`#5`/`#8`. The wallet contract `CBAKBDSV…7XQLV` was
+deployed before the post-audit hardening (pre-hardening WASM, the
+24-test build); the hardened build is the proof contract
+`CCLPUEJJ…IDAT` above.
 
 Typed drift errors (all four proven on-chain above): `#13 PolicyDriftedCapExceeded`,
 `#14 PolicyDriftedAllowlistRemoved`, `#15 PolicyDriftedPaused`,
