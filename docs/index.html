@@ -145,21 +145,62 @@ async function readCall(fn,args=[]){
 // --- LIVE wallet signing (desktop extension) ---
 let pub=null, freighter=null;
 const KNOWN_ROLES={owner:'GCE7PRSYMYAOKYJPO7GTQZQ3S6UZPI4XXZBM6FQX23NOJMLKP5IMNS3P',agent:'GCE7PRSYMYAOKYJPO7GTQZQ3S6UZPI4XXZBM6FQX23NOJMLKP5IMNS3P'};
+function normalizeWalletApi(mod){
+  // CDN CJS interop (esm.sh/jsDelivr, Mises): functions may sit on
+  // module namespace, .default, or .default.default — merge all layers.
+  const api={};
+  for(const layer of [mod,mod&&mod.default,mod&&mod.default&&mod.default.default])
+    if(layer&&(typeof layer==='object'||typeof layer==='function'))
+      for(const k of Object.keys(layer)) if(!(k in api)) api[k]=layer[k];
+  return api;
+}
+async function loadWalletApi(){
+  const urls=[
+    'https://esm.sh/@stellar/varial-sdk@7',
+    'https://cdn.jsdelivr.net/npm/@stellar/varial-sdk@7/+esm',
+    'https://esm.sh/@stellar/freighter-api@6',
+    'https://cdn.jsdelivr.net/npm/@stellar/freighter-api@6/+esm'];
+  let last;
+  for(const u of urls){
+    try{
+      const api=normalizeWalletApi(await withTimeout(import(u),8000,'Wallet SDK load via '+u));
+      const canConnect=['requestAccess','setAllowed','getAddress'].some(k=>typeof api[k]==='function');
+      if(canConnect&&typeof api.signTransaction==='function') return api;
+      last=new Error('Wallet SDK shape invalid from '+u+' (exports: '+Object.keys(api).join(',')+')');
+    }catch(e){last=e}
+  }
+  throw last||new Error('Wallet SDK failed to load');
+}
 $('connect').onclick=async()=>{
   try{
     $('wlog').textContent='Loading wallet SDK…';
-    freighter=await importAny(['https://esm.sh/@stellar/freighter-api@6','https://cdn.jsdelivr.net/npm/@stellar/freighter-api@6/+esm'],'Freighter API load');
+    freighter=await loadWalletApi();
     await loadSdk();
-    if(freighter.isConnected){
+    if(typeof freighter.isConnected==='function'){
       const c=await withTimeout(freighter.isConnected(),5000,'Extension detection');
       if(c&&c.error) throw new Error(errMsg(c.error));
-      if(c&&c.isConnected===false) throw new Error('Varial/Freighter extension not detected. Desktop Chrome/Firefox + extension required; phone browsers cannot inject it.');
+      if(c&&c.isConnected===false) throw new Error('Varial/Freighter extension not detected. Enable the extension in this browser, unlock it, then retry.');
     }
-    const access=await withTimeout(freighter.requestAccess(),30000,'Wallet access popup');
-    if(access.error) throw new Error(errMsg(access.error));
-    pub=access.address;
+    // requestAccess is canonical; fall back to setAllowed + getAddress on
+    // SDK builds that lack it.
+    let access=null;
+    if(typeof freighter.requestAccess==='function'){
+      access=await withTimeout(freighter.requestAccess(),30000,'Wallet access popup');
+      if(access&&access.error) throw new Error(errMsg(access.error));
+    }
+    pub=access&&(access.address||access.publicKey);
+    if(!pub&&typeof freighter.setAllowed==='function'){
+      const allowed=await withTimeout(freighter.setAllowed(),30000,'Wallet allow popup');
+      if(allowed&&allowed.error) throw new Error(errMsg(allowed.error));
+    }
+    if(!pub&&typeof freighter.getAddress==='function'){
+      const got=await withTimeout(freighter.getAddress(),10000,'Wallet address');
+      if(got&&got.error) throw new Error(errMsg(got.error));
+      pub=got&&(got.address||got.publicKey);
+    }
     if(!pub) throw new Error('Wallet returned no address (locked or access declined).');
-    const net=await withTimeout(freighter.getNetworkDetails(),5000,'Network check');
+    const netFn=typeof freighter.getNetworkDetails==='function'?freighter.getNetworkDetails:freighter.getNetwork;
+    const net=typeof netFn==='function'?await withTimeout(netFn(),5000,'Network check'):null;
     if(net&&net.error) throw new Error(errMsg(net.error));
     const s=await loadSdk();
     const isTestnet=net&&(net.networkPassphrase===s.Networks.TESTNET||/test/i.test(net.network||''));
