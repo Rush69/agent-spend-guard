@@ -2,7 +2,7 @@
 
 ```bash
 rustup target add wasm32v1-none
-cargo test                                            # 24 tests
+cargo test                                            # 30 tests
 cargo build --target wasm32v1-none --release -p spend-guard
 npm install
 node scripts/deploy-testnet.mjs                       # recorded TOCTOU proof sequence

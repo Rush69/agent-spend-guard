@@ -1,19 +1,19 @@
 {
   "network": "testnet",
-  "contractId": "CB75GIKZHGS2NPLV5EUE57CIKGYY77FQXCWFDHES3JHEMJKO7SAQKWIW",
-  "explorer": "https://stellar.expert/explorer/testnet/contract/CB75GIKZHGS2NPLV5EUE57CIKGYY77FQXCWFDHES3JHEMJKO7SAQKWIW",
+  "contractId": "CCLPUEJJLXTDZ4T6INMG5Z262QHRHUSB4UCGAV6I2SGPOPQGRICQIDAT",
+  "explorer": "https://stellar.expert/explorer/testnet/contract/CCLPUEJJLXTDZ4T6INMG5Z262QHRHUSB4UCGAV6I2SGPOPQGRICQIDAT",
   "owner": "GDYHMG7YFOOV434H32OZ5Q3QONCITPH4O3QDCE2XNFEMEZCHKN7ZCEZW",
   "agent": "GCDYOY3YKOX65LDGANINYKFXLTGIFXEA3CEF4SH6RM65MM4XRENCJRK7",
   "recipient": "GCOBMVH6ZG6ZQ7MVWLABK2Z4MUFMDWZ5UZHHNXAD35Z2HIIYDQIVFKTV",
   "intentId": "0",
   "intent2Id": "1",
-  "approveTx": "d703acbbd6ef02ad89e145055856641df1209c7112b6f02808d19f5ce24c5700",
-  "capLowerTx": "27b68b8f90e3073031a910d0a65fa2f82321fb98d833e66d78af84b5bb91d02d",
-  "executeTx": "cbe8c07b16d6d7c76360770d60c9ed608e1dd12aaf39ec63889d62f5a5dd59b9",
-  "execute2Tx": "d45d6598f5147d066511b9772431566bd264403661fdc6e21ba6191643d170db",
+  "approveTx": "ff82760c3d794d9bcac7a59a3a9f7bb1961de6c2cfe0d94e291a5a9d23405865",
+  "capLowerTx": "51275941f3554af28cbc136d8ad0fbef84da216dfa9ed44f94f45fd80b99c30f",
+  "executeTx": "076ea36bfe208c0d1c11eea1db874152e37c82406ef51e35f574676165dd57f3",
+  "execute2Tx": "926585e0fa34106848a0cd58addecd5bbfaf3ae04fa1759ff30a2375f8a2d8a8",
   "policyAfterInit": {
     "daily_cap": "25000000",
-    "expiry_ledger": 6849087,
+    "expiry_ledger": 6850357,
     "paused": false,
     "per_tx_cap": "10000000",
     "spent_today": "0",
@@ -23,7 +23,7 @@
     "amount": "10000000",
     "approved_per_tx_cap": "10000000",
     "approved_policy_version": 2,
-    "created_ledger": 6349091,
+    "created_ledger": 6350360,
     "memo_hash": {
       "0": 176,
       "1": 90,
@@ -65,7 +65,7 @@
   },
   "policyAfterCapLower": {
     "daily_cap": "25000000",
-    "expiry_ledger": 6849087,
+    "expiry_ledger": 6850357,
     "paused": false,
     "per_tx_cap": "4000000",
     "spent_today": "0",
@@ -73,11 +73,28 @@
   },
   "policyFinal": {
     "daily_cap": "25000000",
-    "expiry_ledger": 6849087,
+    "expiry_ledger": 6850357,
     "paused": false,
     "per_tx_cap": "10000000",
     "spent_today": "15000000",
     "version": 8
+  },
+  "hardening": {
+    "intent3Id": "2",
+    "approveUnderViolatedPolicy": "rejected #7 PerTxCapExceeded",
+    "approveUnderViolatedPolicyError": "HostError: Error(Contract, #7)",
+    "withdrawTx": "299f8b0e35ee8fee7ee97605c3ce81b5526d02eb49681e81ed98a389c9b64d45",
+    "withdrawStroops": "10000000",
+    "escrowAfterWithdrawStroops": "975000000",
+    "policyHardened": {
+      "daily_cap": "25000000",
+      "expiry_ledger": 6850357,
+      "paused": false,
+      "per_tx_cap": "10000000",
+      "spent_today": "15000000",
+      "version": 10
+    },
+    "ttl": "extend_ttl on instance+persistent in every state-changing entry point (threshold 50000, extend_to 250000 ledgers)"
   },
   "rejectedSimulations": {
     "executeBeforeApprove": "rejected #11 IntentNotApproved",
@@ -93,6 +110,6 @@
     "policyDriftedAllowlistRemoved": "HostError: Error(Contract, #14)",
     "replay": "HostError: Error(Contract, #12)"
   },
-  "wasmHash": "f49b854829f4cddcc16072bbe5ff331342e0763f252e830880c1070560335d99",
-  "recordedAt": "2026-12-20T12:19:27.788Z"
+  "wasmHash": "7c9d93231c84d33303192909cfc43e56fc9d17e17735b1b8d26ceaea0ed613e6",
+  "recordedAt": "2026-12-20T14:05:32.403Z"
 }

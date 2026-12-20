@@ -174,6 +174,24 @@ await submit(owner, call(contractId, "set_recipient", [addr(recipient.publicKey(
 const exec2 = await submit(agent, call(contractId, "execute", [u64(intent2Id)]), "agent-execute-second");
 const policyFinal = plain(await read(owner, call(contractId, "get_policy", []), "policy-final"));
 
+// 10. Hardening proof (post-audit I-01/I-03): approve must reject when
+//     current policy already blocks the intent; owner withdraw works.
+const prop3 = await submit(agent, call(contractId, "propose", [
+  addr(recipient.publicKey()), i128(10_000_000),
+  StellarSdk.nativeToScVal(crypto.createHash("sha256").update("invoice-003 hardening").digest(), { type: "bytes" }),
+]), "agent-propose-draft-hardening-1xlm");
+const intent3Id = StellarSdk.scValToNative(prop3.returnValue);
+await submit(owner, call(contractId, "set_caps", [i128(4_000_000), i128(25_000_000)]),
+  "owner-lowers-cap-before-approve");
+const rejApprove = await simulateOnly(owner, call(contractId, "approve", [u64(intent3Id)]),
+  "approve under violated policy (expect reject #7)");
+await submit(owner, call(contractId, "set_caps", [i128(10_000_000), i128(25_000_000)]),
+  "owner-restores-cap-hardening");
+const withdrawTx = await submit(owner, call(contractId, "withdraw", [i128(10_000_000)]),
+  "owner-withdraw-1xlm-recovery");
+const escrowAfterWithdraw = plain(await read(owner, call(contractId, "balance", []), "escrow-after-withdraw"));
+const policyHardened = plain(await read(owner, call(contractId, "get_policy", []), "policy-hardened"));
+
 const expect = (r, code, name) =>
   !r.ok && r.error.includes(`#${code}`) ? `rejected #${code} ${name}` : `UNEXPECTED: ${r.error}`;
 const evidence = {
@@ -193,6 +211,16 @@ const evidence = {
   intentAfterApprove,
   policyAfterCapLower,
   policyFinal,
+  hardening: {
+    intent3Id: intent3Id.toString(),
+    approveUnderViolatedPolicy: expect(rejApprove, 7, "PerTxCapExceeded"),
+    approveUnderViolatedPolicyError: rejApprove.error,
+    withdrawTx: withdrawTx.hash,
+    withdrawStroops: "10000000",
+    escrowAfterWithdrawStroops: String(escrowAfterWithdraw),
+    policyHardened,
+    ttl: "extend_ttl on instance+persistent in every state-changing entry point (threshold 50000, extend_to 250000 ledgers)",
+  },
   rejectedSimulations: {
     executeBeforeApprove: expect(rejBefore, 11, "IntentNotApproved"),
     policyDriftedCapExceeded: expect(rejDriftCap, 13, "PolicyDriftedCapExceeded"),

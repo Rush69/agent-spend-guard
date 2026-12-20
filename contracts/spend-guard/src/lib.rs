@@ -77,6 +77,17 @@ pub struct PolicyDriftBlocked {
     pub error_code: u32,
 }
 
+/// Owner withdrew escrow back to themselves (recovery path; works
+/// even while paused / after expiry so funds can never lock forever).
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EscrowWithdrawn {
+    #[topic]
+    pub owner: Address,
+    pub amount: i128,
+    pub remaining: i128,
+}
+
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
@@ -98,6 +109,7 @@ pub enum Error {
     PolicyDriftedAllowlistRemoved = 14,
     PolicyDriftedPaused = 15,
     PolicyDriftedDailyCapExceeded = 16,
+    InsufficientEscrow = 17,
 }
 
 #[contracttype]
@@ -152,6 +164,13 @@ enum DataKey {
     SpentDay(u64), // UTC day index -> stroops spent
 }
 
+/// TTL maintenance (I-02): every state-changing entry point extends
+/// instance + touched persistent entries when their remaining TTL
+/// drops below the threshold, out to ~29 days of ledgers. Without
+/// this, Soroban archives instance/persistent entries over time.
+const TTL_THRESHOLD: u32 = 50_000;
+const TTL_EXTEND_TO: u32 = 250_000;
+
 #[contract]
 pub struct SpendGuard;
 
@@ -201,7 +220,7 @@ impl SpendGuard {
         Self::bump_policy_version(&env); // allowlist add: v1 -> v2
         if initial_amount > 0 {
             let intent = Intent {
-                recipient,
+                recipient: recipient.clone(),
                 amount: initial_amount,
                 memo_hash,
                 status: Status::Draft,
@@ -214,7 +233,10 @@ impl SpendGuard {
                 .set(&DataKey::Intent(0u64), &intent);
             s.set(&DataKey::NextIntent, &1u64);
             IntentDraft { intent_id: 0, amount: initial_amount }.publish(&env);
+            Self::extend_persistent(&env, &DataKey::Intent(0u64));
         }
+        Self::extend_persistent(&env, &DataKey::Allowed(recipient));
+        Self::extend_instance(&env);
     }
 
     pub fn set_recipient(env: Env, recipient: Address, allowed: bool) -> Result<(), Error> {
@@ -225,6 +247,8 @@ impl SpendGuard {
             env.storage().persistent().set(&key, &allowed);
             Self::bump_policy_version(&env);
         }
+        Self::extend_persistent(&env, &key);
+        Self::extend_instance(&env);
         Ok(())
     }
 
@@ -244,6 +268,7 @@ impl SpendGuard {
             s.set(&DataKey::DailyCap, &daily_cap);
             Self::bump_policy_version(&env);
         }
+        Self::extend_instance(&env);
         Ok(())
     }
 
@@ -255,7 +280,59 @@ impl SpendGuard {
             s.set(&DataKey::Paused, &paused);
             Self::bump_policy_version(&env);
         }
+        Self::extend_instance(&env);
         Ok(())
+    }
+
+    /// Owner updates the policy expiry ledger (recovery/extension
+    /// path so an expired policy is never a permanent lock).
+    pub fn set_expiry(env: Env, expiry_ledger: u32) -> Result<(), Error> {
+        Self::owner(&env)?.require_auth();
+        let s = env.storage().instance();
+        let old: u32 = s.get(&DataKey::ExpiryLedger).unwrap_or(0);
+        if old != expiry_ledger {
+            s.set(&DataKey::ExpiryLedger, &expiry_ledger);
+            Self::bump_policy_version(&env);
+        }
+        Self::extend_instance(&env);
+        Ok(())
+    }
+
+    /// Owner withdraws `amount` stroops of escrow back to themselves.
+    /// Deliberately NOT gated by pause/expiry/caps: this is the
+    /// recovery path that guarantees escrow can never lock forever
+    /// (I-01). Agent cannot call it (owner auth).
+    pub fn withdraw(env: Env, amount: i128) -> Result<i128, Error> {
+        let owner = Self::owner(&env)?;
+        owner.require_auth();
+        if amount <= 0 {
+            return Err(Error::AmountInvalid);
+        }
+        let balance = Self::balance(env.clone())?;
+        if amount > balance {
+            return Err(Error::InsufficientEscrow);
+        }
+        let token_id: Address = env.storage().instance().get(&DataKey::Token).unwrap();
+        token::Client::new(&env, &token_id).transfer(
+            &env.current_contract_address(),
+            &owner,
+            &amount,
+        );
+        let remaining = balance - amount;
+        EscrowWithdrawn { owner, amount, remaining }.publish(&env);
+        Self::extend_instance(&env);
+        Ok(remaining)
+    }
+
+    /// Owner sweeps the entire escrow balance back to themselves.
+    pub fn sweep(env: Env) -> Result<i128, Error> {
+        let balance = Self::balance(env.clone())?;
+        if balance <= 0 {
+            // Still owner-gated even when empty.
+            Self::owner(&env)?.require_auth();
+            return Ok(0);
+        }
+        Self::withdraw(env, balance)
     }
 
     /// Agent proposes a payment. Creates a Draft; moves no funds.
@@ -281,6 +358,8 @@ impl SpendGuard {
         env.storage().persistent().set(&DataKey::Intent(id), &intent);
         s.set(&DataKey::NextIntent, &(id + 1));
         IntentDraft { intent_id: id, amount }.publish(&env);
+        Self::extend_persistent(&env, &DataKey::Intent(id));
+        Self::extend_instance(&env);
         Ok(id)
     }
 
@@ -295,6 +374,11 @@ impl SpendGuard {
         if intent.status != Status::Draft {
             return Err(Error::IntentNotDraft);
         }
+        // I-03: approval itself must satisfy *current* policy, so the
+        // snapshot can never bless an intent that already violates
+        // caps/allowlist/pause/expiry/daily at approval time. Plain
+        // (non-drift) error codes: nothing has drifted yet.
+        Self::check_policy(&env, &intent.recipient, intent.amount, false)?;
         let s = env.storage().instance();
         intent.status = Status::Approved;
         intent.approved_policy_version = s.get(&DataKey::PolicyVersion).unwrap_or(1);
@@ -308,6 +392,8 @@ impl SpendGuard {
             approved_per_tx_cap: intent.approved_per_tx_cap,
         }
         .publish(&env);
+        Self::extend_persistent(&env, &DataKey::Intent(intent_id));
+        Self::extend_instance(&env);
         Ok(())
     }
 
@@ -321,6 +407,8 @@ impl SpendGuard {
         env.storage()
             .persistent()
             .set(&DataKey::Intent(intent_id), &intent);
+        Self::extend_persistent(&env, &DataKey::Intent(intent_id));
+        Self::extend_instance(&env);
         Ok(())
     }
 
@@ -385,6 +473,9 @@ impl SpendGuard {
             policy_version: current_version,
         }
         .publish(&env);
+        Self::extend_persistent(&env, &DataKey::Intent(intent_id));
+        Self::extend_persistent(&env, &DataKey::SpentDay(day));
+        Self::extend_instance(&env);
         Ok(())
     }
 
@@ -439,6 +530,12 @@ impl SpendGuard {
     }
 
     // --- internal ---
+    fn extend_instance(env: &Env) {
+        env.storage().instance().extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
+    }
+    fn extend_persistent(env: &Env, key: &DataKey) {
+        env.storage().persistent().extend_ttl(key, TTL_THRESHOLD, TTL_EXTEND_TO);
+    }
     fn owner(env: &Env) -> Result<Address, Error> {
         env.storage()
             .instance()
@@ -528,6 +625,7 @@ impl SpendGuard {
 #[cfg(test)]
 mod test {
     use super::*;
+    use soroban_sdk::testutils::storage::{Instance as _, Persistent as _};
     use soroban_sdk::testutils::{Address as _, Events, Ledger};
     use soroban_sdk::{token, Env};
 
@@ -707,12 +805,117 @@ mod test {
     }
 
     #[test]
-    fn paused_before_approve_is_plain_paused_not_drift() {
+    fn approve_blocked_when_policy_violated_plain_errors() {
+        // I-03: approve re-checks current policy with plain codes.
         let (env, client, _o, _a, recipient, _t) = setup();
         let id = client.propose(&recipient, &5_000_000, &hash(&env, 27));
         client.set_paused(&true);
-        client.approve(&id); // snapshot includes the paused version
-        assert_eq!(client.try_execute(&id), Err(Ok(Error::Paused)));
+        assert_eq!(client.try_approve(&id), Err(Ok(Error::Paused)));
+        assert_eq!(client.get_intent(&id).status, Status::Draft);
+        client.set_paused(&false);
+        client.approve(&id);
+        assert_eq!(client.get_intent(&id).status, Status::Approved);
+    }
+
+    #[test]
+    fn approve_rejected_after_cap_lowered_or_allowlist_removed() {
+        let (env, client, _o, _a, recipient, _t) = setup();
+        let id = client.propose(&recipient, &XLM, &hash(&env, 41));
+        client.set_caps(&4_000_000, &25_000_000);
+        assert_eq!(client.try_approve(&id), Err(Ok(Error::PerTxCapExceeded)));
+        client.set_caps(&XLM, &25_000_000);
+        client.set_recipient(&recipient, &false);
+        assert_eq!(client.try_approve(&id), Err(Ok(Error::RecipientNotAllowed)));
+        client.set_recipient(&recipient, &true);
+        client.approve(&id);
+    }
+
+    #[test]
+    fn withdraw_partial_and_sweep_owner_only() {
+        let (env, client, owner, _a, _r, token_id) = setup();
+        let owner_before = token::Client::new(&env, &token_id).balance(&owner);
+        assert_eq!(client.balance(), 1_000_000_000);
+        let remaining = client.withdraw(&400_000_000);
+        assert_eq!(remaining, 600_000_000);
+        assert_eq!(client.balance(), 600_000_000);
+        assert_eq!(
+            token::Client::new(&env, &token_id).balance(&owner),
+            owner_before + 400_000_000
+        );
+        assert_eq!(client.sweep(), 0);
+        assert_eq!(client.balance(), 0);
+        assert_eq!(client.sweep(), 0); // empty sweep is a no-op
+    }
+
+    #[test]
+    fn withdraw_invalid_amounts_and_unauthorized() {
+        let (env, client, _o, _a, _r, _t) = setup();
+        assert_eq!(client.try_withdraw(&0), Err(Ok(Error::AmountInvalid)));
+        assert_eq!(client.try_withdraw(&-1), Err(Ok(Error::AmountInvalid)));
+        assert_eq!(
+            client.try_withdraw(&1_000_000_001),
+            Err(Ok(Error::InsufficientEscrow))
+        );
+        env.set_auths(&[]);
+        assert!(client.try_withdraw(&1).is_err());
+        assert!(client.try_sweep().is_err());
+        assert!(client.try_set_expiry(&2_000_000).is_err());
+    }
+
+    #[test]
+    fn withdraw_recovers_escrow_after_expiry_and_pause() {
+        let (env, client, owner, _a, recipient, token_id) = setup();
+        let id = client.propose(&recipient, &5_000_000, &hash(&env, 42));
+        client.approve(&id);
+        env.ledger().set_sequence_number(1_000_001); // past expiry
+        client.set_paused(&true);
+        assert_eq!(client.try_execute(&id), Err(Ok(Error::PolicyDriftedPaused)));
+        // Recovery path ignores pause/expiry: escrow never locks.
+        let owner_before = token::Client::new(&env, &token_id).balance(&owner);
+        assert_eq!(client.sweep(), 0);
+        assert_eq!(client.balance(), 0);
+        assert_eq!(
+            token::Client::new(&env, &token_id).balance(&owner),
+            owner_before + 1_000_000_000
+        );
+    }
+
+    #[test]
+    fn set_expiry_extends_policy_and_bumps_version() {
+        let (env, client, _o, _a, recipient, _t) = setup();
+        let id = client.propose(&recipient, &5_000_000, &hash(&env, 43));
+        client.approve(&id);
+        env.ledger().set_sequence_number(1_000_001);
+        assert_eq!(client.try_execute(&id), Err(Ok(Error::Expired)));
+        let v = client.policy_version();
+        client.set_expiry(&2_000_000);
+        assert_eq!(client.policy_version(), v + 1);
+        assert_eq!(client.get_policy().expiry_ledger, 2_000_000);
+        client.set_expiry(&2_000_000); // no-op: no bump
+        assert_eq!(client.policy_version(), v + 1);
+        // Policy restored (drifted version, satisfied policy): executes.
+        client.execute(&id);
+    }
+
+    #[test]
+    fn ttl_extended_on_instance_and_persistent_entries() {
+        let (env, client, _o, _a, recipient, _t) = setup();
+        let id = client.propose(&recipient, &5_000_000, &hash(&env, 44));
+        client.approve(&id);
+        let cid = client.address.clone();
+        env.as_contract(&cid, || {
+            assert!(env.storage().instance().get_ttl() >= TTL_EXTEND_TO - 1);
+            assert!(
+                env.storage().persistent().get_ttl(&DataKey::Intent(id))
+                    >= TTL_EXTEND_TO - 1
+            );
+            assert!(
+                env.storage()
+                    .persistent()
+                    .get_ttl(&DataKey::Allowed(recipient.clone()))
+                    >= TTL_EXTEND_TO - 1
+            );
+        });
     }
 
     #[test]

@@ -28,8 +28,8 @@ small{color:#93b4d8}
 <p><b>Policy-Recheck Escrow</b> for AI agents on Stellar. Agents propose. Owners approve the exact intent — approval snapshots the <b>policy version + cap</b>. Policy is re-checked at execution: if the cap dropped, allowlist was revoked, or pause flipped after approval, execute is rejected on-chain with a typed <code>PolicyDrifted*</code> error. Stale approvals cannot outrun a policy change.</p>
 
 <div class="card live"><span class="badge bg">TESTNET LIVE · READ-ONLY</span> <b>On-chain proof — no wallet needed</b>
-<p>Contract<br><code id="cidText">CB75GIKZHGS2NPLV5EUE57CIKGYY77FQXCWFDHES3JHEMJKO7SAQKWIW</code><br>
-<a href="https://stellar.expert/explorer/testnet/contract/CB75GIKZHGS2NPLV5EUE57CIKGYY77FQXCWFDHES3JHEMJKO7SAQKWIW">View on Stellar Expert</a></p>
+<p>Contract<br><code id="cidText">CCLPUEJJLXTDZ4T6INMG5Z262QHRHUSB4UCGAV6I2SGPOPQGRICQIDAT</code><br>
+<a href="https://stellar.expert/explorer/testnet/contract/CCLPUEJJLXTDZ4T6INMG5Z262QHRHUSB4UCGAV6I2SGPOPQGRICQIDAT">View on Stellar Expert</a></p>
 <div class="grid">
 <div><span>Policy version</span><b id="pVersion">…</b></div>
 <div><span>Status</span><b id="pPaused">…</b></div>
@@ -40,14 +40,16 @@ small{color:#93b4d8}
 </div>
 <p id="liveState"><small>Reading live state from Soroban testnet RPC…</small></p>
 <table>
-<tr><td>Execute 1 XLM (real tx)</td><td><a href="https://stellar.expert/explorer/testnet/tx/cbe8c07b16d6d7c76360770d60c9ed608e1dd12aaf39ec63889d62f5a5dd59b9">cbe8c07b…</a></td></tr>
-<tr><td>Owner lowers cap after approval (real tx)</td><td><a href="https://stellar.expert/explorer/testnet/tx/27b68b8f90e3073031a910d0a65fa2f82321fb98d833e66d78af84b5bb91d02d">27b68b8f…</a></td></tr>
-<tr><td>Exact approve (real tx)</td><td><a href="https://stellar.expert/explorer/testnet/tx/d703acbbd6ef02ad89e145055856641df1209c7112b6f02808d19f5ce24c5700">d703acbb…</a></td></tr>
+<tr><td>Execute 1 XLM (real tx)</td><td><a href="https://stellar.expert/explorer/testnet/tx/076ea36bfe208c0d1c11eea1db874152e37c82406ef51e35f574676165dd57f3">076ea36b…</a></td></tr>
+<tr><td>Owner lowers cap after approval (real tx)</td><td><a href="https://stellar.expert/explorer/testnet/tx/51275941f3554af28cbc136d8ad0fbef84da216dfa9ed44f94f45fd80b99c30f">51275941…</a></td></tr>
+<tr><td>Exact approve (real tx)</td><td><a href="https://stellar.expert/explorer/testnet/tx/ff82760c3d794d9bcac7a59a3a9f7bb1961de6c2cfe0d94e291a5a9d23405865">ff82760c…</a></td></tr>
 <tr><td>Execute before approve</td><td class="bad">rejected #11 IntentNotApproved</td></tr>
 <tr><td>Cap lowered after approve</td><td class="bad">rejected #13 PolicyDriftedCapExceeded</td></tr>
 <tr><td>Allowlist revoked after approve</td><td class="bad">rejected #14 PolicyDriftedAllowlistRemoved</td></tr>
 <tr><td>Paused after approve</td><td class="bad">rejected #15 PolicyDriftedPaused</td></tr>
 <tr><td>Replay executed intent</td><td class="bad">rejected #12 AlreadyExecuted</td></tr>
+<tr><td>Approve under violated policy</td><td class="bad">rejected #7 PerTxCapExceeded</td></tr>
+<tr><td>Owner withdraw 1 XLM (recovery)</td><td><a href="https://stellar.expert/explorer/testnet/tx/299f8b0e35ee8fee7ee97605c3ce81b5526d02eb49681e81ed98a389c9b64d45">299f8b0e…</a></td></tr>
 </table>
 <p><small>Rejections are proven by RPC simulation against the live contract — the error codes above are the contract's own <code>Error(Contract, #N)</code> responses, recorded in <code>evidence-testnet.json</code>. Successful steps have real tx hashes.</small></p>
 </div>
@@ -65,7 +67,7 @@ small{color:#93b4d8}
 <div class="card live"><span class="badge bg">LIVE TESTNET</span><h2>Wallet signing (desktop)</h2>
 <div class="banner">Signing needs the <b>Varial / Freighter browser extension on desktop</b>, set to <b>testnet</b>. On a phone, use the read-only proof above and the simulated preview below — no dead buttons, nothing to install.</div>
 <p>Owner wallet signs <code>approve</code>; agent wallet signs <code>execute</code>. Rejections show the raw contract error code from RPC simulation, not hardcoded text.</p>
-<p class="ok"><b>Fresh wallet-proof contract ready:</b> <code>CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV</code> — owner = agent = recipient = <code>GCE7PRSYMYAOKYJPO7GTQZQ3S6UZPI4XXZBM6FQX23NOJMLKP5IMNS3P</code>, escrow funded <b>10 XLM</b>, policy v2 (per-tx cap 1 XLM), intent <b>#0 Draft 0.5 XLM NOT PAID</b> seeded by the constructor. <a href="https://stellar.expert/explorer/testnet/contract/CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV">View on Stellar Expert</a>. Steps: Connect wallet (testnet) → Sign approve → Sign execute. The recorded TOCTOU proof above stays on its own contract.</p>
+<p class="ok"><b>Fresh wallet-proof contract ready:</b> <code>CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV</code> — owner = agent = recipient = <code>GCE7PRSYMYAOKYJPO7GTQZQ3S6UZPI4XXZBM6FQX23NOJMLKP5IMNS3P</code>, escrow funded <b>10 XLM</b>, policy v2 (per-tx cap 1 XLM), intent <b>#0 0.5 XLM approved + executed via wallet popup</b> (recorded deployment). <a href="https://stellar.expert/explorer/testnet/contract/CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV">View on Stellar Expert</a>. Steps: Connect wallet (testnet) → Sign approve → Sign execute. The recorded TOCTOU proof above stays on its own contract.</p>
 <label>Contract ID</label><input id="cid" value="CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV">
 <label>Intent ID</label><input id="iid" type="number" value="0">
 <button id="connect">Connect wallet</button>
@@ -86,12 +88,14 @@ small{color:#93b4d8}
 <li>Exact intent approval only, with policy version + cap snapshot</li>
 <li>Policy re-check at execute; drift blocks with typed <code>PolicyDrifted*</code> errors (#13–#16)</li>
 <li>Per-tx + daily caps (UTC-day window), recipient allowlist</li>
-<li>Expiry + pause, replay rejected, 24 adversarial/boundary tests</li></ul>
+<li>Expiry + pause, replay rejected, 30 adversarial/boundary tests</li>
+<li>Approve re-checks current policy; owner <code>withdraw</code>/<code>sweep</code>/<code>set_expiry</code> recovery (escrow can never lock forever)</li>
+<li>Storage TTL extended on every state-changing call (instance + persistent)</li></ul>
 <p class="warn">Honest limits: custodial escrow (contract holds XLM, not a non-custodial <code>__check_auth</code> smart account), single owner/agent, native XLM only, testnet, unaudited, wallet signing is desktop-extension only.</p></div>
 </main>
 <script type="module">
 const $=id=>document.getElementById(id);
-const CONTRACT='CB75GIKZHGS2NPLV5EUE57CIKGYY77FQXCWFDHES3JHEMJKO7SAQKWIW';
+const CONTRACT='CCLPUEJJLXTDZ4T6INMG5Z262QHRHUSB4UCGAV6I2SGPOPQGRICQIDAT';
 const WALLET_CONTRACT='CBAKBDSVMPRVCI3JIQ53TEON66ZL2IS67EDOP26SHJT622Z7GF47XQLV';
 const READER='GDYHMG7YFOOV434H32OZ5Q3QONCITPH4O3QDCE2XNFEMEZCHKN7ZCEZW'; // funded testnet account, simulation source only
 const ERRORS={1:'AlreadyInitialized',2:'NotInitialized',3:'Paused',4:'Expired',5:'RecipientNotAllowed',6:'AmountInvalid',7:'PerTxCapExceeded',8:'DailyCapExceeded',9:'IntentNotFound',10:'IntentNotDraft',11:'IntentNotApproved',12:'AlreadyExecuted',13:'PolicyDriftedCapExceeded',14:'PolicyDriftedAllowlistRemoved',15:'PolicyDriftedPaused',16:'PolicyDriftedDailyCapExceeded'};

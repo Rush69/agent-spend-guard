@@ -1,0 +1,98 @@
+{
+  "network": "testnet",
+  "contractId": "CB75GIKZHGS2NPLV5EUE57CIKGYY77FQXCWFDHES3JHEMJKO7SAQKWIW",
+  "explorer": "https://stellar.expert/explorer/testnet/contract/CB75GIKZHGS2NPLV5EUE57CIKGYY77FQXCWFDHES3JHEMJKO7SAQKWIW",
+  "owner": "GDYHMG7YFOOV434H32OZ5Q3QONCITPH4O3QDCE2XNFEMEZCHKN7ZCEZW",
+  "agent": "GCDYOY3YKOX65LDGANINYKFXLTGIFXEA3CEF4SH6RM65MM4XRENCJRK7",
+  "recipient": "GCOBMVH6ZG6ZQ7MVWLABK2Z4MUFMDWZ5UZHHNXAD35Z2HIIYDQIVFKTV",
+  "intentId": "0",
+  "intent2Id": "1",
+  "approveTx": "d703acbbd6ef02ad89e145055856641df1209c7112b6f02808d19f5ce24c5700",
+  "capLowerTx": "27b68b8f90e3073031a910d0a65fa2f82321fb98d833e66d78af84b5bb91d02d",
+  "executeTx": "cbe8c07b16d6d7c76360770d60c9ed608e1dd12aaf39ec63889d62f5a5dd59b9",
+  "execute2Tx": "d45d6598f5147d066511b9772431566bd264403661fdc6e21ba6191643d170db",
+  "policyAfterInit": {
+    "daily_cap": "25000000",
+    "expiry_ledger": 6849087,
+    "paused": false,
+    "per_tx_cap": "10000000",
+    "spent_today": "0",
+    "version": 2
+  },
+  "intentAfterApprove": {
+    "amount": "10000000",
+    "approved_per_tx_cap": "10000000",
+    "approved_policy_version": 2,
+    "created_ledger": 6349091,
+    "memo_hash": {
+      "0": 176,
+      "1": 90,
+      "2": 89,
+      "3": 0,
+      "4": 245,
+      "5": 120,
+      "6": 222,
+      "7": 240,
+      "8": 29,
+      "9": 22,
+      "10": 157,
+      "11": 61,
+      "12": 23,
+      "13": 59,
+      "14": 81,
+      "15": 154,
+      "16": 62,
+      "17": 216,
+      "18": 80,
+      "19": 41,
+      "20": 20,
+      "21": 111,
+      "22": 8,
+      "23": 155,
+      "24": 173,
+      "25": 208,
+      "26": 200,
+      "27": 180,
+      "28": 153,
+      "29": 35,
+      "30": 131,
+      "31": 140
+    },
+    "recipient": "GCOBMVH6ZG6ZQ7MVWLABK2Z4MUFMDWZ5UZHHNXAD35Z2HIIYDQIVFKTV",
+    "status": [
+      "Approved"
+    ]
+  },
+  "policyAfterCapLower": {
+    "daily_cap": "25000000",
+    "expiry_ledger": 6849087,
+    "paused": false,
+    "per_tx_cap": "4000000",
+    "spent_today": "0",
+    "version": 3
+  },
+  "policyFinal": {
+    "daily_cap": "25000000",
+    "expiry_ledger": 6849087,
+    "paused": false,
+    "per_tx_cap": "10000000",
+    "spent_today": "15000000",
+    "version": 8
+  },
+  "rejectedSimulations": {
+    "executeBeforeApprove": "rejected #11 IntentNotApproved",
+    "policyDriftedCapExceeded": "rejected #13 PolicyDriftedCapExceeded",
+    "policyDriftedPaused": "rejected #15 PolicyDriftedPaused",
+    "policyDriftedAllowlistRemoved": "rejected #14 PolicyDriftedAllowlistRemoved",
+    "replay": "rejected #12 AlreadyExecuted"
+  },
+  "rejectedSimulationErrors": {
+    "executeBeforeApprove": "HostError: Error(Contract, #11)",
+    "policyDriftedCapExceeded": "HostError: Error(Contract, #13)",
+    "policyDriftedPaused": "HostError: Error(Contract, #15)",
+    "policyDriftedAllowlistRemoved": "HostError: Error(Contract, #14)",
+    "replay": "HostError: Error(Contract, #12)"
+  },
+  "wasmHash": "f49b854829f4cddcc16072bbe5ff331342e0763f252e830880c1070560335d99",
+  "recordedAt": "2026-12-20T12:19:27.788Z"
+}
